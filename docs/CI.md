@@ -1,12 +1,12 @@
 # CI verification
 
 The [Verify OPUS workflow](../.github/workflows/verify.yml) runs on every push,
-pull request (including fork PRs) and manual `workflow_dispatch`. Its two jobs
+pull request (including fork PRs) and manual `workflow_dispatch`. Its verification matrix and Debian compatibility job
 run the existing `npm test` and `npm run test:endurance` commands independently.
 Each command runs three times in separate Node processes. All three executions
 must pass; these are repetitions to expose instability, not retries after failure.
 Bash runs with `-e -o pipefail`, so a failure stops that job even when piped to
-`tee`. The other job continues. A job has a 15-minute limit.
+`tee`. Other matrix jobs continue. A job has a 15-minute limit.
 
 ## Environment and reproduction
 
@@ -16,12 +16,14 @@ Bash runs with `-e -o pipefail`, so a failure stops that job even when piped to
 | Compatibility job | `debian:13` container on Ubuntu 24.04; Debian FFmpeg/libopus packages |
 | Node.js | `24.22.1` |
 | FFmpeg | Ubuntu `ffmpeg` package; preflight requires the `libopus` encoder |
-| Upstream fixture | `NoobishSVK/fm-dx-webserver` at `447a4d618647ff4ddccdea241dffd301d3e384d4` |
+| Release fixture | `NoobishSVK/fm-dx-webserver` at `447a4d618647ff4ddccdea241dffd301d3e384d4` |
+| Additional compatibility fixture | FM-DX Webserver 1.4.2 main at `26ca0d2391d272a218c517b6fcf999776d06c672`; both suites run three times on Ubuntu |
 | Dependencies | Node built-ins and shipped decoder; no npm installation in either checkout |
 | Actions | Checkout, setup-node and upload-artifact pinned to full commit SHAs |
 
-The upstream revision is checked against both its actual Git HEAD and
-`VERIFICATION.json`. The three 3LAS source files used by the frontend harness
+Every upstream checkout is checked against its selected exact Git HEAD. The
+historical release fixture recorded in `VERIFICATION.json` is checked separately;
+its runtime hashes and historical release results are not overwritten. The three 3LAS source files used by the frontend harness
 must exist. The upstream server is never started; its dependencies are not
 installed. No production server, receiver or credentials are used.
 
@@ -61,7 +63,7 @@ Node version should be an explicit reviewed workflow change.
 
 ## Evidence and failure handling
 
-Each job uploads `verification-regression` or `verification-endurance` with a
+Each job uploads its named verification artifact (including `verification-upstream-current`) with a
 14-day retention period, even after failure when files are available. They contain
 environment metadata, encoder capabilities, the runtime hash manifest and each
 attempt's output. A failure during checkout or installation may precede creation
@@ -84,7 +86,7 @@ cancel the corresponding pull request run.
 
 | Check | What actually executes | What it does not establish |
 | --- | --- | --- |
-| Regression | 76 cases: the 69 original cases plus six short mono/stereo PCM conservation cases and one live-before-EOF case | Complete upstream server or browser integration |
+| Regression | Historical 76 release cases plus a contract test using the real pinned upstream 3LAS StreamServer/StreamClient source with isolated socket/encoder/config doubles | Complete upstream server or browser integration |
 | FFmpeg integration | Real child processes encode PCM with `libopus`; shipped WASM decodes the resulting packets | Native browser WebCodecs behavior or audible output quality |
 | Frontend/worklet | JavaScript VM harness with simulated DOM, Web Audio, timers and worklet rendering | Browser scheduling, audio hardware clocks, autoplay policies, secure contexts or background-tab throttling |
 | Endurance | One simulated scheduler hour, 2,000 reset/reconnection cycles, worklet ring checks and 100 server pressure/reset cycles after warmup | An hour of real-time playback, real network reconnects or a complete process memory/CPU profile |
@@ -123,3 +125,18 @@ scheduler fallback, HTTPS/autoplay behavior, real network loss/recovery and
 background/resume behavior across supported browsers. Record browser/OS versions,
 selected paths, duration and observations separately; simulated test results
 must never change `liveBrowserVerified` to `true`.
+
+## Maintenance compatibility checks (2026-12-01)
+
+The extra pinned fixture tests the newer upstream source without changing the shipped
+OPUS 1.6.5 release, the embedded WASM build or the historical release manifest.
+The server contract test uses actual upstream client message handling, fallback
+selection, binary send, stats and cleanup; native sockets and child processes are
+simulated. The current fixture does not install or exercise its npm dependencies
+and does not establish that the upstream WebSocket server is security-patched.
+Actual FM-DX, Node.js, FFmpeg and libopus runtime versions must be inventoried and
+updated separately on the host. See the [FFmpeg security page](https://ffmpeg.org/security.html)
+and [Xiph releases](https://opus-codec.org/downloads/). The bundled decoder's exact
+original npm/libopus revision remains unproven; do not replace the patched artifact
+or assert an upstream version without comparing API behavior, PCM output, lifecycle
+and real browser playback. No deployment is performed by this workflow.

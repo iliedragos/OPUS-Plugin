@@ -20,21 +20,28 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        suite: [regression, endurance]
+        include:
+          - suite: regression
+            revision: 447a4d618647ff4ddccdea241dffd301d3e384d4
+          - suite: endurance
+            revision: 447a4d618647ff4ddccdea241dffd301d3e384d4
+          - suite: upstream-current
+            revision: 26ca0d2391d272a218c517b6fcf999776d06c672
     env:
       FM_DX_WEBSERVER_DIR: ${{ github.workspace }}/.test-upstream
-      UPSTREAM_REVISION: 447a4d618647ff4ddccdea241dffd301d3e384d4
+      UPSTREAM_REVISION: ${{ matrix.revision }}
+      RELEASE_FIXTURE_REVISION: 447a4d618647ff4ddccdea241dffd301d3e384d4
     defaults:
       run:
         shell: bash
     steps:
       - name: Check out plugin
-        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
 
       - name: Check out upstream fixture
-        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: NoobishSVK/fm-dx-webserver
           ref: ${{ env.UPSTREAM_REVISION }}
@@ -42,7 +49,7 @@ jobs:
           persist-credentials: false
 
       - name: Set up Node.js
-        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: '24.22.1'
 
@@ -67,7 +74,8 @@ jobs:
           const fs = require('node:fs');
           const { createHash } = require('node:crypto');
           const verification = require('./VERIFICATION.json');
-          assert.equal(verification.upstreamFixtureCommit, process.env.UPSTREAM_REVISION);
+          // Keep the shipped release's historical evidence intact while testing a second fixture.
+          assert.equal(verification.upstreamFixtureCommit, process.env.RELEASE_FIXTURE_REVISION);
           const runtimeFiles = (directory) => fs.readdirSync(directory, { withFileTypes: true })
             .flatMap((entry) => entry.isDirectory()
               ? runtimeFiles(`${directory}/${entry.name}`)
@@ -96,14 +104,14 @@ jobs:
           } | tee test-results/environment.txt
 
       - name: Repeat regression suite
-        if: matrix.suite == 'regression'
+        if: matrix.suite == 'regression' || matrix.suite == 'upstream-current'
         run: |
           for attempt in 1 2 3; do
             npm test 2>&1 | tee "test-results/regression-$attempt.log"
           done
 
       - name: Repeat simulated endurance suite
-        if: matrix.suite == 'endurance'
+        if: matrix.suite == 'endurance' || matrix.suite == 'upstream-current'
         run: |
           for attempt in 1 2 3; do
             npm run test:endurance 2>&1 | tee "test-results/endurance-$attempt.log"
@@ -122,7 +130,7 @@ jobs:
 
       - name: Preserve verification evidence
         if: always()
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: verification-${{ matrix.suite }}
           path: test-results/
@@ -139,16 +147,16 @@ jobs:
         run: |
           apt-get update
           apt-get install --no-install-recommends -y ca-certificates git ffmpeg
-      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
-      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           repository: NoobishSVK/fm-dx-webserver
           ref: 447a4d618647ff4ddccdea241dffd301d3e384d4
           path: .test-upstream
           persist-credentials: false
-      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
         with:
           node-version: '24.22.1'
       - name: Record environment and repeat both suites
@@ -175,7 +183,7 @@ jobs:
           done
           sha256sum --check test-results/debian-runtime.sha256
           git -C "$GITHUB_WORKSPACE" diff --exit-code -- plugins VERIFICATION.json
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         if: always()
         with:
           name: verification-debian-compatibility
