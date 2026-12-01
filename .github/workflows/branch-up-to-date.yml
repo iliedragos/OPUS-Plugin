@@ -1,0 +1,89 @@
+name: Branch up to date
+# GitHub Free cannot require up-to-date branches on private repositories, so
+# this guard reports stale pull requests instead. See AGENTS.md.
+on:
+  pull_request:
+    branches: [main]
+    types: [opened, synchronize, reopened, edited, ready_for_review]
+  push:
+    branches: [main]
+permissions: {}
+concurrency:
+  group: branch-up-to-date-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+jobs:
+  branch-up-to-date:
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+          ref: ${{ github.event.pull_request.head.sha }}
+      - name: Require the pull request to contain the current main
+        shell: bash
+        run: |
+          main=$(git rev-parse --verify --end-of-options 'refs/remotes/origin/main^{commit}')
+          if git merge-base --is-ancestor "$main" HEAD; then
+            echo "Branch contains the current main ($main)."
+          else
+            echo "::error::main advanced to $main; update this branch from main before merging."
+            exit 1
+          fi
+  mark-stale-pull-requests:
+    # Runs only for pushes to main, from the workflow definition on main.
+    if: github.event_name == 'push'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      pull-requests: read
+      statuses: write
+    steps:
+      - name: Mark open pull requests that no longer contain main
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          MAIN_SHA: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          heads=$(gh api --paginate "repos/$REPO/pulls?state=open&base=main&per_page=100" --jq '.[].head.sha' | sort -u)
+          failed=0
+          while read -r head; do
+            [[ "$head" =~ ^[0-9a-f]{40}$ ]] || continue
+            # One failed comparison must not stop the scan of the other pull requests.
+            if ! state=$(gh api "repos/$REPO/compare/$MAIN_SHA...$head" --jq .status); then
+              echo "::warning::Could not compare $head with main."
+              failed=$((failed + 1))
+              continue
+            fi
+            case "$state" in
+              behind|diverged)
+                result=failure
+                description='main advanced; update this branch before merging' ;;
+              ahead|identical)
+                # Clears an earlier failure on the same SHA (for example after main was reset).
+                result=success
+                description='Branch contains the current main' ;;
+              *)
+                echo "::warning::Unexpected comparison state '$state' for $head."
+                failed=$((failed + 1))
+                continue ;;
+            esac
+            if gh api -X POST "repos/$REPO/statuses/$head" -f state="$result" \
+                -f context=branch-up-to-date -f description="$description" >/dev/null; then
+              echo "Marked $head: $result ($state)."
+            else
+              echo "::warning::Could not set the status of $head."
+              failed=$((failed + 1))
+            fi
+          done <<< "$heads"
+          if (( failed > 0 )); then
+            echo "::error::$failed pull request head(s) could not be checked."
+            exit 1
+          fi
