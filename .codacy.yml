@@ -1,0 +1,5 @@
+---
+# AGENTS.md is documentation for agents and reviewers, not code. Codacy's prose
+# lint gives contradictory findings on it, so it is excluded (owner-approved).
+exclude_paths:
+  - 'AGENTS.md'
