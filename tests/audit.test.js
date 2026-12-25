@@ -1,5 +1,6 @@
 'use strict';
 const test=require('node:test'),assert=require('node:assert/strict'),{EventEmitter}=require('node:events');
+const fs=require('node:fs'),path=require('node:path'),vm=require('node:vm');
 const {frontend,worklet}=require('./helpers'),{serverModule}=require('./server-helpers');
 const settle=()=>new Promise(resolve=>setImmediate(resolve));
 function head(){const h=new Uint8Array(19);h.set(Buffer.from('OpusHead'));h[8]=1;h[9]=2;h[10]=56;h[11]=1;return h;}
@@ -20,7 +21,7 @@ function provider(){const processes=[],m=serverModule({spawn(){const p=encoder()
 
 for(const [contextRate,rate] of [[48000,1.0002],[48000,.9988],[44100,1],[44100,1.0002]])
 test(`worklet keeps broadcast treble within 0.1 dB at ${contextRate} Hz output, rate ${rate}`,()=>{
-    for(const frequency of [1000,10000,15000]){
+    for(const frequency of [1000,10000,15000,18000]){
         const w=worklet(contextRate);w.send({type:'config',target:1/3,rate});
         let n=0;const output=[];
         const feed=()=>{const l=Float32Array.from({length:960},()=>.5*Math.sin(2*Math.PI*frequency*n++/48000));w.send({type:'pcm',planes:[l],sampleRate:48000});};
@@ -81,10 +82,15 @@ test('decoded audio clears the silent connection count',()=>{
     for(let i=0;i<20;i++){f.fallback.Init(socket);if(i%3===0)f.reader.OnPcm([new Float32Array(960)],48000,960);f.fallback.Reset();}
     assert.equal(sent.length,20);assert.ok(sent.every(format=>format==='opus'));
 });
-test('stopping playback closes the audio context, reconnecting keeps it',async()=>{
-    const f=frontend();let closed=0;f.fallback.Audio.close=()=>{closed++;return Promise.resolve();};
-    f.fallback.Reset();await settle();assert.equal(closed,0);
-    f.fallback.Reset();f.context.Stream=null;await settle();assert.equal(closed,1);
+test('a stopped audio context stays readable for meters and is closed by the next Play',async()=>{
+    const f=frontend(),socket={Send(){}},closed=[];
+    const watch=(fallback,name)=>{fallback.Audio.close=()=>{closed.push(name);return Promise.resolve();};return fallback;};
+    const play=name=>{const next=watch(new f.context.Fallback(new f.context.Logging(),new f.context.Fallback_Settings()),name);f.context.Stream={Fallback:next};next.Init(socket);return next;};
+    const first=play('first');
+    first.Reset();first.Init(socket);await settle();assert.deepEqual(closed,[],'a reconnect keeps its context');
+    first.Reset();f.context.Stream=null;await settle();assert.deepEqual(closed,[],'Stop leaves it to the meters');
+    const second=play('second');await settle();assert.deepEqual(closed,['first']);
+    second.Reset();f.context.Stream=null;play('third');await settle();assert.deepEqual(closed,['first','second']);
 });
 test('minimum buffer ignores the silent start before playback',()=>{
     const f=frontend();
@@ -106,4 +112,71 @@ test('encoder failure is logged with the reason reported by FFmpeg',()=>{
     processes[0].stderr.emit('data',Buffer.from("banner\r\nUnknown enc"));
     processes[0].stderr.emit('data',Buffer.from("oder 'libopus'\n"));processes[0].emit('exit',1,null);
     assert.ok(m.logs.some(line=>line.includes("exit code 1: Unknown encoder 'libopus'")));p.Dispose();
+});
+// Page-side resampling for contexts without AudioWorklet.
+function pageResampler(){
+    const context={Float32Array,Float64Array,Math};context.globalThis=context;vm.createContext(context);
+    vm.runInContext(fs.readFileSync(path.join(__dirname,'../plugins/opus/opus-worklet.js'),'utf8'),context);
+    return context.FmDxOpusStreamResampler;
+}
+for(const [contextRate,rate] of [[48000,1.0002],[44100,1],[44100,.9988]])
+test(`scheduled blocks join seamlessly and keep treble at ${contextRate} Hz, rate ${rate}`,()=>{
+    const Resampler=pageResampler(),r=new Resampler(48000,contextRate),output=[];let n=0;
+    const frequency=20000,blocks=100;
+    for(let i=0;i<blocks;i++)output.push(...r.process([Float32Array.from({length:960},()=>.5*Math.sin(2*Math.PI*frequency*n++/48000))],rate)[0]);
+    assert.ok(Math.abs(output.length-blocks*960*contextRate/48000/rate)<64,'no frames lost or repeated');
+    for(let i=100;i<output.length;i++){
+        const position=i*48000/contextRate*rate;
+        assert.ok(Math.abs(output[i]-.5*Math.sin(2*Math.PI*frequency*position/48000))<.001,`frame ${i}`);
+    }
+});
+test('the scheduler plays resampled blocks at the context rate on its sample grid',()=>{
+    const f=frontend();f.fallback.Audio.sampleRate=44100;f.context.FmDxOpusStreamResampler=pageResampler();
+    for(let i=0;i<15;i++){f.reader.OnPcm([new Float32Array(960).fill(.2),new Float32Array(960).fill(-.2)],48000,960);f.advance(5);}
+    const sources=[...f.fallback.Audio.sources];assert.equal(sources.length,15);
+    let expected=null;
+    for(const source of sources){
+        assert.equal(source.playbackRate.value,1);assert.equal(source.buffer.sampleRate,44100);
+        const frame=source.started*44100;assert.ok(Math.abs(frame-Math.round(frame))<1e-6);
+        if(expected!==null)assert.equal(Math.round(frame),expected);
+        expected=Math.round(frame)+source.buffer.length;
+    }
+    f.reader.Reset();assert.equal(f.fallback.Audio.sources.size,0);
+});
+const resamplerScripts=f=>f.scripts.filter(script=>/opus-worklet\.js/.test(script.src));
+test('without a worklet the page loads the shared resampler once and retries after a failure',()=>{
+    const f=frontend();assert.equal(resamplerScripts(f).length,1);
+    const play=()=>{f.reader.Reset();f.reader.OnPcm([new Float32Array(960)],48000,960);};
+    play();assert.equal(resamplerScripts(f).length,1,'one request at a time');
+    const [script]=resamplerScripts(f);script.remove=()=>{script.removed=true;};script.onerror();assert.ok(script.removed);
+    play();assert.equal(resamplerScripts(f).length,2);f.reader.Reset();
+});
+test('a context without audioWorklet loads the resampler even if AudioWorkletNode exists',()=>{
+    const f=frontend({AudioWorkletNode:class{}});f.reader.OnPcm([new Float32Array(960)],48000,960);assert.equal(resamplerScripts(f).length,1);f.reader.Reset();
+});
+for(const contextRate of [44100,48000])
+test(`a resampler that arrives during playback takes over without a click at ${contextRate} Hz`,()=>{
+    const f=frontend(),audio=f.fallback.Audio,frequency=3000;audio.sampleRate=contextRate;let n=0;
+    const push=()=>{f.reader.OnPcm([Float32Array.from({length:960},()=>.5*Math.sin(2*Math.PI*frequency*n++/48000))],48000,960);f.advance(5);};
+    for(let i=0;i<3;i++)push();
+    f.context.FmDxOpusStreamResampler=pageResampler();for(let i=0;i<6;i++)push();
+    const sources=[...audio.sources],origin=sources[0].started;let end=null;
+    assert.equal(sources.length,9);
+    sources.forEach((source,index)=>{
+        const rate=source.playbackRate.value;assert.equal(source.buffer.sampleRate,index<3?48000:contextRate);
+        if(end!==null)assert.ok(source.started-end<1/contextRate+1e-9&&source.started-end>-1e-9,`join ${index}`);
+        end=source.started+source.buffer.length/source.buffer.sampleRate/rate;
+        if(index>=3)source.buffer.getChannelData(0).forEach((value,frame)=>{
+            const time=source.started-origin+frame/contextRate;
+            assert.ok(Math.abs(value-.5*Math.sin(2*Math.PI*frequency*time))<.002,`block ${index}, frame ${frame}: ${value} at ${time}`);
+        });
+    });
+    f.reader.Reset();
+});
+test('the shared resampler file adds a single name to the page',()=>{
+    const context={Float32Array,Float64Array,Math};context.globalThis=context;vm.createContext(context);
+    const source=fs.readFileSync(path.join(__dirname,'../plugins/opus/opus-worklet.js'),'utf8');
+    vm.runInContext('const TAPS=1,interpolate=2,HALF_TAPS=3;',context);vm.runInContext(source,context);
+    assert.deepEqual(Object.keys(context).filter(key=>/opus/i.test(key)),['FmDxOpusStreamResampler']);
+    assert.equal(vm.runInContext('TAPS',context),1);
 });

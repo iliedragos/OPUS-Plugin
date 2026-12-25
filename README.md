@@ -2,12 +2,13 @@
 
 Opus audio streaming for [FM-DX Webserver](https://github.com/NoobishSVK/fm-dx-webserver).
 
-Original developer: **mudkip**. Version: **1.6.6**.
+Original developer: **mudkip**. Version: **1.6.7**.
 
-Version 1.6.6 restores full treble in the AudioWorklet path, falls back to MP3
-when the server cannot deliver Opus, and fixes false decoder and encoder restarts.
-Download the runtime-only [OPUS-Plugin-1.6.6.zip](packages/OPUS-Plugin-1.6.6.zip)
-and follow the installation steps below. See the [audit report](docs/AUDIT_1.6.6.md).
+Version 1.6.7 lets the meters of other plugins fall to zero after Stop, which 1.6.6
+left frozen, and plays treble flat up to 20 kHz on every page, HTTP included.
+Download the runtime-only [OPUS-Plugin-1.6.7.zip](packages/OPUS-Plugin-1.6.7.zip)
+and follow the installation steps below. See the [1.6.7 report](docs/AUDIT_1.6.7.md)
+and the [full audit of 1.6.6](docs/AUDIT_1.6.6.md).
 
 ## How it works
 
@@ -20,7 +21,8 @@ another listener does not start another FFmpeg process.
 In the browser, the plugin selects WebCodecs when available and falls back to
 the bundled WebAssembly decoder. Decoded PCM is played through Web Audio, using
 an AudioWorklet when supported or an AudioBufferSourceNode scheduler otherwise.
-Both decoder paths use the same adaptive buffer controller.
+Both decoder paths use the same adaptive buffer controller, and both playback paths
+the same resampler.
 
 The controller tracks packet timing and buffer occupancy, adjusts the buffer
 within bounded limits, and corrects sustained clock drift. Short bursts of
@@ -43,7 +45,7 @@ interrupt audio.
 | FM-DX audio server / 3LAS | PCM source, WebSocket transport and native fallback | Existing FM-DX installation |
 | WebCodecs | Native browser Opus decoding | Browser, when supported |
 | `opus-decoder` from [wasm-audio-decoders](https://github.com/eshaz/wasm-audio-decoders) | WebAssembly decoding fallback, based on libopus | Bundled `opus-decoder.min.js` (npm 0.7.12, unmodified) |
-| Web Audio / AudioWorklet | PCM playback, buffering and sample-rate conversion | Browser; worklet code is bundled |
+| Web Audio / AudioWorklet | PCM playback, buffering and sample-rate conversion | Browser; worklet and resampler code is bundled |
 
 There are no additional npm packages to install for the plugin. The WASM decoder
 is included in the bundle; no separate decoder build or download is required.
@@ -53,7 +55,7 @@ not required when FFmpeg already provides the encoder.
 
 WebCodecs and AudioWorklet availability depends on the browser and secure-context
 support. Serve the listening page over HTTPS to make these paths available on
-remote clients. The plugin retains decoder and playback fallbacks where supported.
+remote clients; they keep decoding and playback off the page's main thread. The plugin retains decoder and playback fallbacks where supported.
 
 Third-party notices, including the decoder's MIT, libopus BSD and puff/zlib
 licenses, are in [THIRD_PARTY_LICENSES.txt](plugins/opus/THIRD_PARTY_LICENSES.txt).

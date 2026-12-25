@@ -15,7 +15,7 @@
 (function () {
     'use strict';
 
-    const PLUGIN_VERSION = '1.6.6';
+    const PLUGIN_VERSION = '1.6.7';
     const PATCH_STATE_KEY = '__fmDxOpusFrontendPatch';
     const OPUS_MIME = 'audio/opus-packets';
     const OPUS_INITIAL_BUFFER = 1 / 3;
@@ -846,6 +846,23 @@
     };
 
     const WORKLET_URL = `js/plugins/opus/opus-worklet.js?v=${PLUGIN_VERSION}`;
+    // Browsers resample scheduled buffers with audible treble loss. Without a worklet
+    // the page uses the worklet's own resampler; until it loads, the browser's.
+    let resamplerRequested = false;
+    function loadPageResampler() {
+        if (resamplerRequested) return;
+        resamplerRequested = true;
+        const script = document.createElement('script');
+        script.src = WORKLET_URL;
+        script.async = true;
+        script.onerror = () => {
+            script.remove();
+            resamplerRequested = false; // The next connection tries again.
+            console.debug('[Opus] page resampler unavailable; using the browser resampler.');
+        };
+        document.head.appendChild(script);
+    }
+    if (typeof AudioWorkletNode !== 'function') loadPageResampler();
     const workletModules = new WeakMap();
     const clamp = (value, min, max) => Math.max(min, Math.min(max, value));
 
@@ -1052,6 +1069,7 @@
             this.controller = reader.Controller;
             this.sources = new Set();
             this.needsFade = true;
+            this.resampler = null;
             this.node = null;
             this.dead = false;
             this.status = 'scheduler';
@@ -1078,7 +1096,10 @@
             this.initWorklet();
         }
         async initWorklet() {
-            if (!this.audio.audioWorklet || typeof AudioWorkletNode !== 'function') return;
+            if (!this.audio.audioWorklet || typeof AudioWorkletNode !== 'function') {
+                loadPageResampler();
+                return;
+            }
             try {
                 let loading = workletModules.get(this.audio);
                 if (!loading) {
@@ -1102,6 +1123,7 @@
                 node.onprocessorerror = () => {
                     if (this.dead || this.node !== node) return;
                     this.releaseWorklet();
+                    loadPageResampler();
                     this.status = 'scheduler';
                     this.reset('worklet-error');
                 };
@@ -1123,6 +1145,7 @@
                 this.stopSources();
                 this.player.NextScheduleTime = 0;
             } catch (error) {
+                loadPageResampler();
                 if (!this.dead) console.debug('[Opus] AudioWorklet unavailable; using bounded scheduler:', error);
             }
         }
@@ -1193,13 +1216,15 @@
                 this.player.NextScheduleTime = now + this.controller.target;
             }
             const rate = this.controller.rate;
+            const { output, outputRate } = this.resample(buffer, rate);
+            if (!output) return;
             const start = this.player.NextScheduleTime;
-            const end = start + buffer.duration / rate;
+            const end = start + output.duration / outputRate;
             const source = this.audio.createBufferSource();
             const gain = this.audio.createGain();
-            source.buffer = buffer;
+            source.buffer = output;
             source.loop = false;
-            source.playbackRate.value = rate;
+            source.playbackRate.value = outputRate;
             source.connect(gain);
             gain.connect(this.player.Amplification);
             // Only fade initial/recovery boundaries; adjacent frames remain seamless.
@@ -1211,8 +1236,33 @@
             const entry = {source,gain,start,end,rate,buffer};
             source.onended = () => this.releaseSource(entry);
             this.sources.add(entry);
-            try { source.start(start); } catch (error) { this.releaseSource(entry); throw error; }
+            // On the sample grid, blocks at the context rate join without interpolation.
+            const contextRate = this.audio.sampleRate;
+            const startAt = outputRate === 1 ? Math.round(start * contextRate) / contextRate : start;
+            try { source.start(startAt); } catch (error) { this.releaseSource(entry); throw error; }
             this.player.NextScheduleTime = end;
+        }
+        resample(buffer, rate) {
+            const planesOf = (source) => Array.from({ length: source.numberOfChannels }, (_, i) => source.getChannelData(i));
+            const Resampler = window.FmDxOpusStreamResampler;
+            const adopt = !this.resampler && typeof Resampler === 'function';
+            if (adopt) this.resampler = new Resampler(buffer.sampleRate, this.audio.sampleRate);
+            if (this.resampler && (adopt || this.needsFade)) {
+                // Start on the context's sample grid, at the matching input position.
+                // Taking over mid-stream, continue from the last scheduled block.
+                const start = this.player.NextScheduleTime;
+                const aligned = Math.ceil(start * this.audio.sampleRate) / this.audio.sampleRate;
+                const last = this.needsFade ? null : [...this.sources].pop();
+                const offset = Math.max(0, aligned - start) * buffer.sampleRate * rate; // Rounding can go below zero.
+                this.resampler.reset(last ? planesOf(last.buffer) : null, offset);
+                this.player.NextScheduleTime = aligned;
+            }
+            if (!this.resampler) return { output: buffer, outputRate: rate };
+            const planes = this.resampler.process(planesOf(buffer), rate);
+            if (!planes[0].length) return { output: null, outputRate: 1 };
+            const output = this.audio.createBuffer(planes.length, planes[0].length, this.audio.sampleRate);
+            planes.forEach((plane, channel) => output.getChannelData(channel).set(plane));
+            return { output, outputRate: 1 };
         }
         releaseSource(entry) {
             entry.source.onended = null;
@@ -1523,10 +1573,23 @@
 
     window.AudioFormatReader_Opus = AudioFormatReader_Opus;
 
+    // 3LAS opens a new AudioContext for every Play and never closes the old one.
+    // Closing it at Stop would freeze other plugins' meters on their last reading,
+    // so it stays open, silent, until the next Play replaces it.
+    const retiredContexts = new Set();
+    function closeRetiredContexts(current) {
+        for (const audio of retiredContexts) {
+            retiredContexts.delete(audio);
+            if (audio === current || audio.state === 'closed' || typeof audio.close !== 'function') continue;
+            Promise.resolve(audio.close()).catch(() => {});
+        }
+    }
+
     // The server cannot always provide Opus: FFmpeg may lack libopus, or the plugin
     // may be enabled without a server restart. 3LAS would then reconnect forever.
     function fallbackInit(originalInit) {
         return function (webSocket) {
+            closeRetiredContexts(this.Audio);
             const reader = this.FormatReader;
             if (reader instanceof AudioFormatReader_Opus && ++reader.SilentConnections > MAX_SILENT_CONNECTIONS) {
                 const mp3 = prepareMp3Fallback(this);
@@ -1536,19 +1599,10 @@
         };
     }
 
-    // 3LAS opens a new AudioContext for every Play and never closes the old one,
-    // which keeps an audio rendering thread running after each Stop.
     function fallbackReset(originalReset) {
         return function () {
             const result = originalReset.call(this);
-            // main.js clears its Stream right after this call when playback was stopped.
-            Promise.resolve().then(() => {
-                const stream = getStream();
-                const audio = this.Audio;
-                if ((stream && stream.Fallback === this) || !audio || audio.state === 'closed' ||
-                    typeof audio.close !== 'function') return;
-                return audio.close();
-            }).catch(() => {});
+            if (this.Audio) retiredContexts.add(this.Audio);
             return result;
         };
     }
