@@ -143,8 +143,40 @@ test('the scheduler plays resampled blocks at the context rate on its sample gri
     }
     f.reader.Reset();assert.equal(f.fallback.Audio.sources.size,0);
 });
-test('without a worklet the page loads the shared resampler once and plays before it arrives',()=>{
-    const f=frontend();
-    assert.equal(f.scripts.filter(script=>/opus-worklet\.js/.test(script.src)).length,1);
-    f.reader.OnPcm([new Float32Array(960)],48000,960);assert.equal(f.fallback.Audio.sources.size,1);f.reader.Reset();
+const resamplerScripts=f=>f.scripts.filter(script=>/opus-worklet\.js/.test(script.src));
+test('without a worklet the page loads the shared resampler once and retries after a failure',()=>{
+    const f=frontend();assert.equal(resamplerScripts(f).length,1);
+    const play=()=>{f.reader.Reset();f.reader.OnPcm([new Float32Array(960)],48000,960);};
+    play();assert.equal(resamplerScripts(f).length,1,'one request at a time');
+    const [script]=resamplerScripts(f);script.remove=()=>{script.removed=true;};script.onerror();assert.ok(script.removed);
+    play();assert.equal(resamplerScripts(f).length,2);f.reader.Reset();
+});
+test('a context without audioWorklet loads the resampler even if AudioWorkletNode exists',()=>{
+    const f=frontend({AudioWorkletNode:class{}});f.reader.OnPcm([new Float32Array(960)],48000,960);assert.equal(resamplerScripts(f).length,1);f.reader.Reset();
+});
+for(const contextRate of [44100,48000])
+test(`a resampler that arrives during playback takes over without a click at ${contextRate} Hz`,()=>{
+    const f=frontend(),audio=f.fallback.Audio,frequency=3000;audio.sampleRate=contextRate;let n=0;
+    const push=()=>{f.reader.OnPcm([Float32Array.from({length:960},()=>.5*Math.sin(2*Math.PI*frequency*n++/48000))],48000,960);f.advance(5);};
+    for(let i=0;i<3;i++)push();
+    f.context.FmDxOpusStreamResampler=pageResampler();for(let i=0;i<6;i++)push();
+    const sources=[...audio.sources],origin=sources[0].started;let end=null;
+    assert.equal(sources.length,9);
+    sources.forEach((source,index)=>{
+        const rate=source.playbackRate.value;assert.equal(source.buffer.sampleRate,index<3?48000:contextRate);
+        if(end!==null)assert.ok(source.started-end<1/contextRate+1e-9&&source.started-end>-1e-9,`join ${index}`);
+        end=source.started+source.buffer.length/source.buffer.sampleRate/rate;
+        if(index>=3)source.buffer.getChannelData(0).forEach((value,frame)=>{
+            const time=source.started-origin+frame/contextRate;
+            assert.ok(Math.abs(value-.5*Math.sin(2*Math.PI*frequency*time))<.002,`block ${index}, frame ${frame}: ${value} at ${time}`);
+        });
+    });
+    f.reader.Reset();
+});
+test('the shared resampler file adds a single name to the page',()=>{
+    const context={Float32Array,Float64Array,Math};context.globalThis=context;vm.createContext(context);
+    const source=fs.readFileSync(path.join(__dirname,'../plugins/opus/opus-worklet.js'),'utf8');
+    vm.runInContext('const TAPS=1,interpolate=2,HALF_TAPS=3;',context);vm.runInContext(source,context);
+    assert.deepEqual(Object.keys(context).filter(key=>/opus/i.test(key)),['FmDxOpusStreamResampler']);
+    assert.equal(vm.runInContext('TAPS',context),1);
 });

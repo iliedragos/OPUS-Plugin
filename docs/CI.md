@@ -72,7 +72,7 @@ of those files; inspect the Actions step logs in that case.
 Before testing, the runtime hashes must match the historical release record in
 `VERIFICATION.json`. After testing, the workflow checks the runtime manifest and
 rejects tracked changes to `plugins/` or `VERIFICATION.json`. That record is not
-rewritten by CI. For the intentional 1.6.7 release, `testsPassed: 96` describes
+rewritten by CI. For the intentional 1.6.7 release, `testsPassed: 100` describes
 automated verification. `headlessChromiumVerified: true` records the manual run in
 [AUDIT_1.6.7.md](AUDIT_1.6.7.md); `liveBrowserVerified: false` still means that
 nobody has confirmed audible playback on real devices. Future runtime releases must update their fingerprints

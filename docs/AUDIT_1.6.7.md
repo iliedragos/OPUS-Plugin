@@ -25,6 +25,12 @@ Playback artefacts on the scheduler path fell from -15 dB to -46 dB, the same as
 the worklet path. The resampler alone deviates by less than 0.01 dB up to 20 kHz,
 which is the upper limit of Opus, so the remaining 0.14 dB comes from the codec.
 
+At 256 kbps 1.6.7 stays within 0.05 dB from 1 to 18 kHz on both paths. Bass is flat
+as well: tones at 20, 40 and 80 Hz stay within 0.1 dB of 1 kHz.
+
+A page that receives the resampler late, or only after a failed download, switches to
+it during playback without a gap.
+
 What is left to gain depends on `opusBitrate`. For pink noise the encoder kept the
 level within 0.05 dB at every bitrate, but the signal-to-error ratio between 14 and
 15.5 kHz was 3 dB at 96k, 7 dB at 128k, 11 dB at 192k, 16 dB at 256k, 20 dB at 320k

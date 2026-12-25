@@ -855,7 +855,11 @@
         const script = document.createElement('script');
         script.src = WORKLET_URL;
         script.async = true;
-        script.onerror = () => console.debug('[Opus] page resampler unavailable; using the browser resampler.');
+        script.onerror = () => {
+            script.remove();
+            resamplerRequested = false; // The next connection tries again.
+            console.debug('[Opus] page resampler unavailable; using the browser resampler.');
+        };
         document.head.appendChild(script);
     }
     if (typeof AudioWorkletNode !== 'function') loadPageResampler();
@@ -1092,7 +1096,10 @@
             this.initWorklet();
         }
         async initWorklet() {
-            if (!this.audio.audioWorklet || typeof AudioWorkletNode !== 'function') return;
+            if (!this.audio.audioWorklet || typeof AudioWorkletNode !== 'function') {
+                loadPageResampler();
+                return;
+            }
             try {
                 let loading = workletModules.get(this.audio);
                 if (!loading) {
@@ -1236,19 +1243,22 @@
             this.player.NextScheduleTime = end;
         }
         resample(buffer, rate) {
-            // Change resampler only where the signal restarts with a fade.
-            if (this.needsFade) {
-                const Resampler = window.FmDxOpusStreamResampler;
-                if (this.resampler) this.resampler.reset();
-                else if (Resampler) this.resampler = new Resampler(buffer.sampleRate, this.audio.sampleRate);
-                if (this.resampler) {
-                    this.player.NextScheduleTime = Math.ceil(this.player.NextScheduleTime * this.audio.sampleRate) / this.audio.sampleRate;
-                }
+            const planesOf = (source) => Array.from({ length: source.numberOfChannels }, (_, i) => source.getChannelData(i));
+            const Resampler = window.FmDxOpusStreamResampler;
+            const adopt = !this.resampler && typeof Resampler === 'function';
+            if (adopt) this.resampler = new Resampler(buffer.sampleRate, this.audio.sampleRate);
+            if (this.resampler && (adopt || this.needsFade)) {
+                // Start on the context's sample grid, at the matching input position.
+                // Taking over mid-stream, continue from the last scheduled block.
+                const start = this.player.NextScheduleTime;
+                const aligned = Math.ceil(start * this.audio.sampleRate) / this.audio.sampleRate;
+                const last = this.needsFade ? null : [...this.sources].pop();
+                const offset = Math.max(0, aligned - start) * buffer.sampleRate * rate; // Rounding can go below zero.
+                this.resampler.reset(last ? planesOf(last.buffer) : null, offset);
+                this.player.NextScheduleTime = aligned;
             }
             if (!this.resampler) return { output: buffer, outputRate: rate };
-            const input = [];
-            for (let i = 0; i < buffer.numberOfChannels; i++) input.push(buffer.getChannelData(i));
-            const planes = this.resampler.process(input, rate);
+            const planes = this.resampler.process(planesOf(buffer), rate);
             if (!planes[0].length) return { output: null, outputRate: 1 };
             const output = this.audio.createBuffer(planes.length, planes[0].length, this.audio.sampleRate);
             planes.forEach((plane, channel) => output.getChannelData(channel).set(plane));
