@@ -1,0 +1,12 @@
+{
+  "version": "1.6.7",
+  "archive_sha256": "aef125b7f5ee5185c002e801ff8bfed4f10210d7d9449cde63f30670a0c93ed0",
+  "filesSha256": {
+    "plugins/opus.js": "f36cb46f04da68be4d6de71f6e79fcacf6dd1707f5ef16f011709a6a9edfb1e6",
+    "plugins/opus/THIRD_PARTY_LICENSES.txt": "99ef241ed0c8cc55e3f338531fa7983f6769164468c207e2bb671695f9d6a2ef",
+    "plugins/opus/frontend.js": "1ea52d9e09038fe6e7069e64c96b8f6e56e185007c7037cbdd2afd7e4709552e",
+    "plugins/opus/frontend_server.js": "54843e2cb25dba89cd38d4359a53eccc9097401dbad5fa06dd36843980dfccdf",
+    "plugins/opus/opus-decoder.min.js": "68a08546a23df78bc837808af82af5a7550899ed5e17e281826dc2b3320dccdf",
+    "plugins/opus/opus-worklet.js": "a2ca7552e0592cc44770b76f968fd030a3d2b6a7a4e25f0d1400229b07ea9574"
+  }
+}

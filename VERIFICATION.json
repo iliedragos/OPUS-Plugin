@@ -1,16 +1,16 @@
 {
-  "version": "1.6.6",
+  "version": "1.6.7",
   "filesSha256": {
-    "plugins/opus.js": "9e1ef82996ad87137d2e5d30c02887d8dfd02e3f464ef6104fce4143c9f8a943",
+    "plugins/opus.js": "f36cb46f04da68be4d6de71f6e79fcacf6dd1707f5ef16f011709a6a9edfb1e6",
     "plugins/opus/THIRD_PARTY_LICENSES.txt": "99ef241ed0c8cc55e3f338531fa7983f6769164468c207e2bb671695f9d6a2ef",
-    "plugins/opus/frontend.js": "fe4fe36815911bf3f339ac02883dfc58cf1f70ab4a678af03aab2b64eb2fce08",
+    "plugins/opus/frontend.js": "1ea52d9e09038fe6e7069e64c96b8f6e56e185007c7037cbdd2afd7e4709552e",
     "plugins/opus/frontend_server.js": "54843e2cb25dba89cd38d4359a53eccc9097401dbad5fa06dd36843980dfccdf",
     "plugins/opus/opus-decoder.min.js": "68a08546a23df78bc837808af82af5a7550899ed5e17e281826dc2b3320dccdf",
-    "plugins/opus/opus-worklet.js": "8f7d33f0dad6f22d3ce1d1da2ad712304b0497d5a438ff6d492032796fe6d28e"
+    "plugins/opus/opus-worklet.js": "a2ca7552e0592cc44770b76f968fd030a3d2b6a7a4e25f0d1400229b07ea9574"
   },
   "upstreamFixtureCommit": "447a4d618647ff4ddccdea241dffd301d3e384d4",
   "runtimeMatchesRelease": true,
-  "testsPassed": 91,
+  "testsPassed": 96,
   "liveBrowserVerified": false,
   "verificationScope": "Automated FFmpeg/WASM and simulated frontend regression, plus a manual run in FM-DX Webserver 1.4.2 with headless Chromium; audible playback on real devices remains unverified.",
   "headlessChromiumVerified": true

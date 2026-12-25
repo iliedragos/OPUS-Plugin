@@ -2,7 +2,10 @@
 
 Baseline: 1.6.5. The pre-edit SHA-256 fingerprint of every tracked file is in
 [AUDIT_1.6.6_BASELINE.json](AUDIT_1.6.6_BASELINE.json). Every defect below was
-reproduced on 1.6.5 before the fix; `tests/audit-1.6.6.test.js` covers them.
+reproduced on 1.6.5 before the fix; `tests/audit.test.js` covers them.
+
+[1.6.7](AUDIT_1.6.7.md) replaces the fix for item 5, which froze the meters of other
+plugins, and removes the resampling limit of the scheduler path described below.
 
 | # | Defect in 1.6.5 | Effect | Fix |
 | --- | --- | --- | --- |

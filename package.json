@@ -1,6 +1,6 @@
 {
   "name": "fm-dx-opus-plugin",
-  "version": "1.6.6",
+  "version": "1.6.7",
   "private": true,
   "description": "Adaptive Opus audio streaming plugin for FM-DX Webserver",
   "scripts": {
