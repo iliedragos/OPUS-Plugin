@@ -15,7 +15,7 @@
 (function () {
     'use strict';
 
-    const PLUGIN_VERSION = '1.6.5';
+    const PLUGIN_VERSION = '1.6.6';
     const PATCH_STATE_KEY = '__fmDxOpusFrontendPatch';
     const OPUS_MIME = 'audio/opus-packets';
     const OPUS_INITIAL_BUFFER = 1 / 3;
@@ -27,6 +27,9 @@
     const WEBCODECS_QUEUE_MAX = 150;
     const WEBCODECS_MAX_DURATION_US = 600000;
     const DECODER_STALL_MS = 500;
+    const DECODER_STALL_CONFIRM_MS = 250;
+    const DECODER_STALL_MIN_PENDING_US = 200000;
+    const MAX_SILENT_CONNECTIONS = 3;
     const WASM_MAX_DECODE_ERRORS = 3;
     const MAX_OPUS_PACKET_BYTES = 61440;
     const MAX_OPUS_PACKET_DURATION_US = 120 * 1000;
@@ -34,6 +37,7 @@
     // Settings loads enabled plugins too, but owns no local audio player.
     // Exit before creating badges, timers or decoder resources in that scope.
     if (typeof AudioFormatReader === 'undefined' || typeof Fallback_Settings === 'undefined' ||
+        typeof Fallback === 'undefined' ||
         (typeof document.querySelector === 'function' && document.querySelector('.setup-wrapper.admin-wrapper'))) return;
 
     // A successful earlier load owns the global patches and diagnostics.
@@ -130,6 +134,7 @@
         let pill = null;
         let panel = null;
         let open = false;
+        let pillColour = null;
         const info = { reason: 'starting', backend: null, hardFail: false, hardFailText: null };
 
         function build() {
@@ -171,7 +176,8 @@
         }
 
         function setPill(text, colour) {
-            if (!pill) return;
+            if (!pill || (pill.textContent === text && pillColour === colour)) return;
+            pillColour = colour;
             pill.textContent = text;
             pill.style.color = colour;
             pill.style.borderColor = colour === '#9aa0a6'
@@ -334,22 +340,15 @@
         }
     }
 
-    function downgradeOpusToMp3(reader, reason) {
-        const stream = getStream();
-        const fallback = stream && stream.Fallback;
-        if (!fallback || fallback.FormatReader !== reader || fallback.SelectedFormatName !== 'opus') return false;
-        if (!fallback.Settings || !Array.isArray(fallback.Settings.Formats) || !fallback.Player) return false;
-        if (!fallback.WebSocket || typeof fallback.WebSocket.Send !== 'function') return false;
-
-        const mp3 = fallback.Settings.Formats.find((format) =>
-            format && format.Name === 'mp3' && format.Mime === 'audio/mpeg'
+    function prepareMp3Fallback(fallback) {
+        if (!fallback.Settings || !Array.isArray(fallback.Settings.Formats) || !fallback.Player) return null;
+        const format = fallback.Settings.Formats.find((entry) =>
+            entry && entry.Name === 'mp3' && entry.Mime === 'audio/mpeg'
         );
-        if (!mp3 || !AudioFormatReader.CanDecodeTypes([mp3.Mime])) return false;
-
-        let nextReader;
+        if (!format || !AudioFormatReader.CanDecodeTypes([format.Mime])) return null;
         try {
-            nextReader = AudioFormatReader.Create(
-                mp3.Mime,
+            const reader = AudioFormatReader.Create(
+                format.Mime,
                 fallback.Audio,
                 fallback.Logger,
                 fallback.OnReaderError.bind(fallback),
@@ -357,16 +356,43 @@
                 fallback.OnReaderDataReady.bind(fallback),
                 AudioFormatReader.DefaultSettings()
             );
+            return { format, reader };
         } catch (error) {
             console.error('[Opus] MP3 fallback reader creation failed:', error);
-            return false;
+            return null;
+        }
+    }
+
+    function activateMp3Fallback(fallback, { format, reader }, reason) {
+        try {
+            fallback.FormatReader.Reset();
+        } catch (error) {
+            console.debug('[Opus] failed Opus reader cleanup ignored:', error);
         }
 
+        fallback.Settings.InitialBufferLength = stockFallbackInitialBuffer;
+        setPlayerStartOffset(fallback.Player, stockFallbackInitialBuffer);
+        fallback.SelectedFormatMime = format.Mime;
+        fallback.SelectedFormatName = format.Name;
+        fallback.FormatReader = reader;
+        Badge.backend(null);
+        Badge.reason(`fallback to ${format.Name}: ${reason}`);
+        console.warn(`[Opus] ${reason}; switched to ${format.Name}.`);
+    }
+
+    function downgradeOpusToMp3(reader, reason) {
+        const stream = getStream();
+        const fallback = stream && stream.Fallback;
+        if (!fallback || fallback.FormatReader !== reader || fallback.SelectedFormatName !== 'opus') return false;
+        if (!fallback.WebSocket || typeof fallback.WebSocket.Send !== 'function') return false;
+
+        const mp3 = prepareMp3Fallback(fallback);
+        if (!mp3) return false;
         try {
-            fallback.WebSocket.Send(JSON.stringify({ type: 'fallback', data: mp3.Name }));
+            fallback.WebSocket.Send(JSON.stringify({ type: 'fallback', data: mp3.format.Name }));
         } catch (error) {
             try {
-                if (nextReader && typeof nextReader.Reset === 'function') nextReader.Reset();
+                mp3.reader.Reset();
             } catch (_) {
                 // Best-effort cleanup of a reader that never became active.
             }
@@ -375,20 +401,7 @@
         }
 
         opusHardFailed = true;
-        try {
-            reader.Reset();
-        } catch (error) {
-            console.debug('[Opus] failed Opus reader cleanup ignored:', error);
-        }
-
-        fallback.Settings.InitialBufferLength = stockFallbackInitialBuffer;
-        setPlayerStartOffset(fallback.Player, stockFallbackInitialBuffer);
-        fallback.SelectedFormatMime = mp3.Mime;
-        fallback.SelectedFormatName = mp3.Name;
-        fallback.FormatReader = nextReader;
-        Badge.backend(null);
-        Badge.reason(`hard fallback to ${mp3.Name}: ${reason}`);
-        console.warn(`[Opus] hard failure (${reason}); renegotiated fallback to ${mp3.Name}.`);
+        activateMp3Fallback(fallback, mp3, `hard failure (${reason})`);
         return true;
     }
 
@@ -447,6 +460,7 @@
         this.Dead = false;
         this.Pending = new Map();
         this.PendingDurationUs = 0;
+        this.StallSuspectedAt = null;
         this.Head = head.slice();
         this.OnAudioData = onAudioData;
         this.OnError = onError;
@@ -456,6 +470,7 @@
             output: (audioData) => {
                 try {
                     if (this.Dead) return;
+                    this.StallSuspectedAt = null;
                     for (const [timestamp, pending] of this.Pending) {
                         if (timestamp > audioData.timestamp) break;
                         this.PendingDurationUs -= pending.duration;
@@ -503,17 +518,18 @@
         if (!this.Decoder || this.Decoder.state !== 'configured') return;
         const duration = opusPacketDurationUs(packet);
         // A stalled native decoder must not accumulate an unbounded packet queue.
-        const oldest = this.Pending.values().next().value;
-        if (this.Decoder.decodeQueueSize >= WEBCODECS_QUEUE_MAX ||
-            this.PendingDurationUs + duration > WEBCODECS_MAX_DURATION_US ||
-            (oldest && this.PendingDurationUs > 200000 && performance.now() - oldest.time > DECODER_STALL_MS)) {
-            console.warn('[Opus] WebCodecs decode queue stalled; switching decoder backend.');
-            this.close();
-            this.OnError();
-            return;
+        const now = performance.now();
+        const overflow = this.Decoder.decodeQueueSize >= WEBCODECS_QUEUE_MAX ||
+            this.PendingDurationUs + duration > WEBCODECS_MAX_DURATION_US;
+        if (this.confirmStall(now, overflow || this.PendingDurationUs > DECODER_STALL_MIN_PENDING_US)) return;
+        if (overflow) {
+            // Packets released together after a busy main thread: skip to live audio.
+            // Keep any stall suspicion, or a dead decoder would be reset forever.
+            this.dropBacklog();
+            if (!this.Decoder) return;
         }
         try {
-            this.Pending.set(this.Timestamp, {duration,time:performance.now()});
+            this.Pending.set(this.Timestamp, {duration,time:now});
             this.PendingDurationUs += duration;
             this.Decoder.decode(new EncodedAudioChunk({
                 type: 'key',
@@ -528,8 +544,7 @@
         }
     };
 
-    Backend_WebCodecs.prototype.flushState = function () {
-        if (!this.Decoder || this.Decoder.state !== 'configured') return;
+    Backend_WebCodecs.prototype.dropBacklog = function () {
         try {
             this.Decoder.reset();
             this.configure();
@@ -541,6 +556,27 @@
             this.close();
             this.OnError();
         }
+    };
+
+    Backend_WebCodecs.prototype.flushState = function () {
+        if (!this.Decoder || this.Decoder.state !== 'configured') return;
+        this.StallSuspectedAt = null;
+        this.dropBacklog();
+    };
+
+    // A busy main thread also delays decoder callbacks, so an old packet is only a
+    // suspicion. Any output clears it; without output it is confirmed as a stall.
+    Backend_WebCodecs.prototype.confirmStall = function (now, checkAge) {
+        if (this.StallSuspectedAt === null) {
+            const oldest = checkAge ? this.Pending.values().next().value : null;
+            if (oldest && now - oldest.time > DECODER_STALL_MS) this.StallSuspectedAt = now;
+            return false;
+        }
+        if (now - this.StallSuspectedAt < DECODER_STALL_CONFIRM_MS) return false;
+        console.warn('[Opus] WebCodecs decoder stalled; switching decoder backend.');
+        this.close();
+        this.OnError();
+        return true;
     };
 
     Backend_WebCodecs.prototype.close = function () {
@@ -557,12 +593,10 @@
     };
 
     Backend_WebCodecs.prototype.checkHealth = function () {
-        if (this.Dead || !this.Pending.size) return;
-        const oldest = this.Pending.values().next().value;
-        if (performance.now() - oldest.time > DECODER_STALL_MS) {
-            this.close();
-            this.OnError();
-        }
+        // Native decoders keep the last packet until the next one arrives, so a paused
+        // stream leaves a little pending input that says nothing about their health.
+        if (this.Dead || this.PendingDurationUs <= DECODER_STALL_MIN_PENDING_US) return;
+        this.confirmStall(performance.now(), true);
     };
 
     Backend_WebCodecs.prototype.status = function () {
@@ -801,9 +835,7 @@
                 () => this.releaseDecoder(decoder),
                 () => this.releaseDecoder(decoder)
             );
-            return;
         }
-        this.releaseDecoder(decoder);
     };
 
     Backend_Wasm.prototype.status = function () {
@@ -1121,6 +1153,9 @@
             const elapsed = this.workletPlaying ? Math.max(0, this.audio.currentTime - this.workletTime) : 0;
             return Math.max(0, this.workletBuffer - elapsed * this.controller.rate);
         }
+        started() {
+            return this.node ? this.workletPlaying : this.player.NextScheduleTime > 0;
+        }
         sendBuffer(buffer, offset = 0) {
             const frames = buffer.length - offset;
             if (frames <= 0) return;
@@ -1225,7 +1260,7 @@
             this.player.StartOffset = this.controller.target;
             this.configureWorklet();
             if (this.node) this.player.NextScheduleTime = this.audio.currentTime + lead;
-            this.reader.ObserveScheduledLead(lead);
+            if (this.started()) this.reader.ObserveScheduledLead(lead);
             this.reader.CheckDecoderHealth();
         }
         releaseWorklet() {
@@ -1255,6 +1290,7 @@
         this._OnPcm = this.OnPcm.bind(this);
         this._OnWebCodecsAudioData = this.OnWebCodecsAudioData.bind(this);
         this.OversizedPacketWarned = false;
+        this.SilentConnections = 0;
         this.ResetBufferDiagnostics();
         this.Playback = null;
         return this;
@@ -1417,8 +1453,15 @@
         if (this.Backend) this.Backend.push(data);
     };
 
-    AudioFormatReader_Opus.prototype.OnWebCodecsAudioData = function (audioData) {
+    AudioFormatReader_Opus.prototype.NoteDecodedAudio = function () {
+        // 3LAS uses this timestamp for reconnect watchdog activity, including
+        // frames intentionally discarded while catching up to live playback.
         window.startTimeConnectionWatchdog = performance.now();
+        this.SilentConnections = 0;
+    };
+
+    AudioFormatReader_Opus.prototype.OnWebCodecsAudioData = function (audioData) {
+        this.NoteDecodedAudio();
         const frames = audioData && audioData.numberOfFrames;
         const channels = audioData && audioData.numberOfChannels;
         const sampleRate = audioData && audioData.sampleRate ? audioData.sampleRate : 48000;
@@ -1436,14 +1479,12 @@
         if (sampleRate !== 48000 || !Number.isInteger(frames) || frames <= 0 || frames > 5760) return false;
         const playback = this.EnsurePlayback();
         if (!playback) return false;
-        this.ObserveScheduledLead(playback.lead());
+        if (playback.started()) this.ObserveScheduledLead(playback.lead());
         return !this.Audio.state || this.Audio.state === 'running';
     };
 
     AudioFormatReader_Opus.prototype.OnPcm = function (planes, sampleRate, frames) {
-        // 3LAS uses this timestamp for reconnect watchdog activity, including
-        // frames intentionally discarded while catching up to live playback.
-        window.startTimeConnectionWatchdog = performance.now();
+        this.NoteDecodedAudio();
         if (!frames || !planes || planes.length < 1 || planes.length > 2 || !Number.isFinite(sampleRate) || sampleRate <= 0 ||
             planes.some(plane => !(plane instanceof Float32Array) || plane.length < frames)) return;
         if (!this.ShouldEmitPcm(sampleRate, frames)) return;
@@ -1482,10 +1523,42 @@
 
     window.AudioFormatReader_Opus = AudioFormatReader_Opus;
 
+    // The server cannot always provide Opus: FFmpeg may lack libopus, or the plugin
+    // may be enabled without a server restart. 3LAS would then reconnect forever.
+    function fallbackInit(originalInit) {
+        return function (webSocket) {
+            const reader = this.FormatReader;
+            if (reader instanceof AudioFormatReader_Opus && ++reader.SilentConnections > MAX_SILENT_CONNECTIONS) {
+                const mp3 = prepareMp3Fallback(this);
+                if (mp3) activateMp3Fallback(this, mp3, `no Opus audio on ${MAX_SILENT_CONNECTIONS} connections`);
+            }
+            return originalInit.call(this, webSocket);
+        };
+    }
+
+    // 3LAS opens a new AudioContext for every Play and never closes the old one,
+    // which keeps an audio rendering thread running after each Stop.
+    function fallbackReset(originalReset) {
+        return function () {
+            const result = originalReset.call(this);
+            // main.js clears its Stream right after this call when playback was stopped.
+            Promise.resolve().then(() => {
+                const stream = getStream();
+                const audio = this.Audio;
+                if ((stream && stream.Fallback === this) || !audio || audio.state === 'closed' ||
+                    typeof audio.close !== 'function') return;
+                return audio.close();
+            }).catch(() => {});
+            return result;
+        };
+    }
+
     function installPatches() {
         const originalCanDecodeTypes = AudioFormatReader.CanDecodeTypes;
         const originalCreate = AudioFormatReader.Create;
         const OriginalFallbackSettings = window.Fallback_Settings;
+        const originalInit = Fallback.prototype.Init;
+        const originalReset = Fallback.prototype.Reset;
 
         try {
             const stockSettings = new OriginalFallbackSettings();
@@ -1524,6 +1597,9 @@
                 throw new Error('Fallback_Settings patch verification failed');
             }
 
+            Fallback.prototype.Init = fallbackInit(originalInit);
+            Fallback.prototype.Reset = fallbackReset(originalReset);
+
             window[PATCH_STATE_KEY] = {
                 patched: true,
                 version: PLUGIN_VERSION,
@@ -1536,6 +1612,8 @@
             AudioFormatReader.CanDecodeTypes = originalCanDecodeTypes;
             AudioFormatReader.Create = originalCreate;
             window.Fallback_Settings = OriginalFallbackSettings;
+            Fallback.prototype.Init = originalInit;
+            Fallback.prototype.Reset = originalReset;
             console.error('[Opus] patch installation failed:', error);
             return [];
         }
