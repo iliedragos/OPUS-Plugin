@@ -524,6 +524,7 @@
         if (this.confirmStall(now, overflow || this.PendingDurationUs > DECODER_STALL_MIN_PENDING_US)) return;
         if (overflow) {
             // Packets released together after a busy main thread: skip to live audio.
+            // Keep any stall suspicion, or a dead decoder would be reset forever.
             this.dropBacklog();
             if (!this.Decoder) return;
         }

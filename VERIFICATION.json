@@ -3,8 +3,8 @@
   "filesSha256": {
     "plugins/opus.js": "9e1ef82996ad87137d2e5d30c02887d8dfd02e3f464ef6104fce4143c9f8a943",
     "plugins/opus/THIRD_PARTY_LICENSES.txt": "99ef241ed0c8cc55e3f338531fa7983f6769164468c207e2bb671695f9d6a2ef",
-    "plugins/opus/frontend.js": "a76d6219937ed2fb0c29e0fb882808c7d24455ebb8a0c5d6eeb56917058b2856",
-    "plugins/opus/frontend_server.js": "ca513c104fb3e1e5738e1e0a898a7f2915eb7b250c442b5ad549b63dd6e34aae",
+    "plugins/opus/frontend.js": "fe4fe36815911bf3f339ac02883dfc58cf1f70ab4a678af03aab2b64eb2fce08",
+    "plugins/opus/frontend_server.js": "54843e2cb25dba89cd38d4359a53eccc9097401dbad5fa06dd36843980dfccdf",
     "plugins/opus/opus-decoder.min.js": "68a08546a23df78bc837808af82af5a7550899ed5e17e281826dc2b3320dccdf",
     "plugins/opus/opus-worklet.js": "8f7d33f0dad6f22d3ce1d1da2ad712304b0497d5a438ff6d492032796fe6d28e"
   },

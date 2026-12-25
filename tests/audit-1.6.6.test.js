@@ -72,12 +72,14 @@ test('connections without any Opus audio end in MP3 instead of endless silence',
     for(let i=0;i<4;i++){f.fallback.Init(socket);if(i<3)f.fallback.Reset();}
     assert.deepEqual(sent,['opus','opus','opus','mp3']);
     assert.ok(f.fallback.FormatReader instanceof f.context.AudioFormatReader_MPEG);
-    assert.equal(new f.context.Fallback_Settings().Formats[0].Name,'opus','the next Play tries Opus again');
+    const nextPlay=new f.context.Fallback(new f.context.Logging(),new f.context.Fallback_Settings());
+    nextPlay.Init(socket);
+    assert.equal(sent.at(-1),'opus','the next Play tries Opus again');
 });
 test('decoded audio clears the silent connection count',()=>{
     const f=frontend(webcodecs().options),sent=[],socket={Send(m){sent.push(JSON.parse(m).data);}};
     for(let i=0;i<20;i++){f.fallback.Init(socket);if(i%3===0)f.reader.OnPcm([new Float32Array(960)],48000,960);f.fallback.Reset();}
-    assert.ok(sent.every(format=>format==='opus'));
+    assert.equal(sent.length,20);assert.ok(sent.every(format=>format==='opus'));
 });
 test('stopping playback closes the audio context, reconnecting keeps it',async()=>{
     const f=frontend();let closed=0;f.fallback.Audio.close=()=>{closed++;return Promise.resolve();};
@@ -101,6 +103,7 @@ test('PCM that starts or resumes late is not mistaken for a stalled encoder',()=
 });
 test('encoder failure is logged with the reason reported by FFmpeg',()=>{
     const {m,processes,p}=provider();
-    processes[0].stderr.emit('data',Buffer.from("banner\r\nUnknown encoder 'libopus'\n"));processes[0].emit('exit',1,null);
+    processes[0].stderr.emit('data',Buffer.from("banner\r\nUnknown enc"));
+    processes[0].stderr.emit('data',Buffer.from("oder 'libopus'\n"));processes[0].emit('exit',1,null);
     assert.ok(m.logs.some(line=>line.includes("exit code 1: Unknown encoder 'libopus'")));p.Dispose();
 });

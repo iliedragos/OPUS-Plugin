@@ -576,9 +576,14 @@ class OpusProvider {
             if (this.Process === processRef) this.Demux.Push(chunk);
         });
         let lastErrorLine = '';
+        let partialErrorLine = '';
         processRef.stderr.on('data', (data) => {
             const text = String(data);
-            lastErrorLine = (text.trim().split(/[\r\n]+/).pop() || lastErrorLine).slice(0, MAX_ENCODER_ERROR_CHARS);
+            // A line may arrive in pieces; keep a bounded unfinished tail.
+            const lines = (partialErrorLine + text).split(/[\r\n]+/);
+            partialErrorLine = lines[lines.length - 1].slice(0, MAX_ENCODER_ERROR_CHARS);
+            const latest = lines.filter((line) => line.trim()).pop();
+            if (latest) lastErrorLine = latest.trim().slice(0, MAX_ENCODER_ERROR_CHARS);
             logFfmpeg(`[FFmpeg opus stderr]: ${text}`);
         });
         processRef.stdin.on('drain', () => {
