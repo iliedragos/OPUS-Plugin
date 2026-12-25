@@ -1,5 +1,31 @@
 /* Bounded PCM playback for the FM-DX Opus plugin. No allocations in the sample loop. */
 'use strict';
+// Band-limited fractional resampling: a Kaiser-windowed sinc, tabulated once per
+// audio context. Two-point interpolation dulls and modulates broadcast treble.
+const HALF_TAPS = 8;
+const TAPS = HALF_TAPS * 2;
+const PHASES = 256;
+function createResamplerTable(cutoff) {
+    const bessel = (x) => {
+        let sum = 1, term = 1;
+        for (let k = 1; term > 1e-9 * sum; k++) { term *= (x / (2 * k)) ** 2; sum += term; }
+        return sum;
+    };
+    const table = new Float32Array((PHASES + 1) * TAPS);
+    for (let phase = 0; phase <= PHASES; phase++) {
+        const row = new Float64Array(TAPS);
+        let sum = 0;
+        for (let tap = 0; tap < TAPS; tap++) {
+            const x = tap - (HALF_TAPS - 1) - phase / PHASES;
+            const angle = Math.PI * cutoff * x;
+            const window = bessel(6 * Math.sqrt(Math.max(0, 1 - (x / HALF_TAPS) ** 2)));
+            sum += row[tap] = (angle === 0 ? 1 : Math.sin(angle) / angle) * window;
+        }
+        // Unity gain for every phase, so a changing phase cannot modulate level.
+        for (let tap = 0; tap < TAPS; tap++) table[phase * TAPS + tap] = row[tap] / sum;
+    }
+    return table;
+}
 class FmDxOpusProcessor extends AudioWorkletProcessor {
     constructor() {
         super();
@@ -10,6 +36,7 @@ class FmDxOpusProcessor extends AudioWorkletProcessor {
         this.count = 0;
         this.fraction = 0;
         this.inputRate = 48000;
+        this.table = createResamplerTable(Math.min(1, sampleRate / this.inputRate));
         this.target = 1 / 3;
         this.rate = 1;
         this.playing = false;
@@ -92,18 +119,31 @@ class FmDxOpusProcessor extends AudioWorkletProcessor {
         if (!out || !out[0]) return true;
         const l = out[0], r = out[1] || null;
         const step = this.inputRate / sampleRate * this.rate;
+        const needed = Math.max(Math.ceil(step), HALF_TAPS) + 1;
+        const table = this.table, left = this.left, right = this.right, capacity = this.capacity;
         if (!this.playing && this.startAt !== null && currentTime >= this.startAt &&
-            this.count >= (this.handover ? Math.ceil(step) + 1 : Math.ceil(this.target * this.inputRate))) {
+            this.count >= (this.handover ? needed : Math.ceil(this.target * this.inputRate))) {
             this.playing = true;
             this.handover = false;
             this.fade = this.fadeFrames;
         }
         for (let i = 0; i < l.length; i++) {
             let a = 0, b = 0;
-            if (this.playing && this.count >= Math.ceil(step) + 1) {
-                const next = (this.read + 1) % this.capacity;
-                a = this.left[this.read] + (this.left[next] - this.left[this.read]) * this.fraction;
-                b = this.right[this.read] + (this.right[next] - this.right[this.read]) * this.fraction;
+            if (this.playing && this.count >= needed) {
+                // The ring always holds more than HALF_TAPS already-played frames,
+                // because the queue limit stays well below its capacity.
+                const position = this.fraction * PHASES;
+                const phase = Math.floor(position);
+                const blend = position - phase;
+                let coefficient = phase * TAPS;
+                let index = this.read - (HALF_TAPS - 1);
+                if (index < 0) index += capacity;
+                for (let tap = 0; tap < TAPS; tap++, coefficient++) {
+                    const weight = table[coefficient] + (table[coefficient + TAPS] - table[coefficient]) * blend;
+                    a += left[index] * weight;
+                    b += right[index] * weight;
+                    if (++index === capacity) index = 0;
+                }
                 if (!Number.isFinite(a)) a = 0;
                 if (!Number.isFinite(b)) b = 0;
                 this.fraction += step;

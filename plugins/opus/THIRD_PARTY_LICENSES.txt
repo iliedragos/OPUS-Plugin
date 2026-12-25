@@ -4,23 +4,12 @@ Third-party software included with the fm-dx-webserver Opus plugin
 Vendored artifact
 -----------------
 File: plugins/opus/opus-decoder.min.js
-SHA-256: a7e4a4533a1be32752ec4908e29b9d704cd0c3f5b6011374e546704b4c82660e
+SHA-256: 68a08546a23df78bc837808af82af5a7550899ed5e17e281826dc2b3320dccdf
+Origin: npm package opus-decoder 0.7.12, dist/opus-decoder.min.js, unmodified
 
-The bundle identifies itself as part of wasm-audio-decoders and contains
-references to libopus and puff. Its exact npm package version is not asserted
-because that version is not proven by the original vendored artifact itself.
-
-Compatibility patch applied by this plugin distribution
--------------------------------------------------------
-The previously vendored minified browser bundle was affected by the upstream
-property-mangling defect documented for wasm-audio-decoders issue #129. The
-bundle in this distribution preserves the same embedded decoder payload but
-restores the documented public constructor option keys `channels`,
-`streamCount`, `coupledStreamCount`, `channelMappingTable`, `preSkip`, and
-`forceStereo`, plus the documented decoded-result field `errors`. Runtime
-regression tests verify mono configuration and non-zero preSkip are consumed.
-This file is therefore intentionally described as a compatibility-patched
-vendored build; it is not represented as an untouched upstream 0.7.12 file.
+Plugin releases up to 1.6.5 carried a compatibility-patched build of unproven
+origin. Its embedded WebAssembly payload is byte-identical to the one in
+opus-decoder 0.7.12, and both builds decode the test streams to identical PCM.
 
 1. wasm-audio-decoders / opus-decoder
 ------------------------------------

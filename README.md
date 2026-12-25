@@ -2,13 +2,12 @@
 
 Opus audio streaming for [FM-DX Webserver](https://github.com/NoobishSVK/fm-dx-webserver).
 
-Original developer: **mudkip**. Version: **1.6.5**.
+Original developer: **mudkip**. Version: **1.6.6**.
 
-Version 1.6.5 preserves the initial raw PCM samples consumed by FFmpeg input
-analysis. This fixes missing startup audio and the FFmpeg 7.1.5 integration
-failures without changing the buffer controller or decoder. Download the
-runtime-only [OPUS-Plugin-1.6.5.zip](packages/OPUS-Plugin-1.6.5.zip) and follow
-the installation steps below. See [verification and rollout](docs/FFMPEG_1.6.5.md).
+Version 1.6.6 restores full treble in the AudioWorklet path, falls back to MP3
+when the server cannot deliver Opus, and fixes false decoder and encoder restarts.
+Download the runtime-only [OPUS-Plugin-1.6.6.zip](packages/OPUS-Plugin-1.6.6.zip)
+and follow the installation steps below. See the [audit report](docs/AUDIT_1.6.6.md).
 
 ## How it works
 
@@ -30,8 +29,10 @@ station keeps the audio pipeline running rather than clearing the buffer.
 
 Server watchdogs detect stalled encoders and persistent client backlogs.
 Queues are bounded, and slow connections are handled independently of other
-listeners. If Opus cannot be used, the client can fall back to the server's
-native MP3 playback. Network outages can still interrupt audio.
+listeners. If Opus cannot be used, the client falls back to the server's native
+MP3 playback; after three connections without any Opus audio (about 15 seconds)
+it does the same, and the next Play tries Opus again. Network outages can still
+interrupt audio.
 
 ## Dependencies and libraries
 
@@ -41,7 +42,7 @@ native MP3 playback. Network outages can still interrupt audio.
 | FFmpeg with the `libopus` encoder | PCM-to-Opus encoding | FFmpeg executable resolved by FM-DX |
 | FM-DX audio server / 3LAS | PCM source, WebSocket transport and native fallback | Existing FM-DX installation |
 | WebCodecs | Native browser Opus decoding | Browser, when supported |
-| `opus-decoder` from [wasm-audio-decoders](https://github.com/eshaz/wasm-audio-decoders) | WebAssembly decoding fallback, based on libopus | Bundled `opus-decoder.min.js` |
+| `opus-decoder` from [wasm-audio-decoders](https://github.com/eshaz/wasm-audio-decoders) | WebAssembly decoding fallback, based on libopus | Bundled `opus-decoder.min.js` (npm 0.7.12, unmodified) |
 | Web Audio / AudioWorklet | PCM playback, buffering and sample-rate conversion | Browser; worklet code is bundled |
 
 There are no additional npm packages to install for the plugin. The WASM decoder

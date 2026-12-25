@@ -41,6 +41,8 @@ const MIN_PCM_BUDGET_MS = 750;
 const MAX_PCM_BUDGET_MS = 1500;
 const PCM_QUEUE_BLOCK_BYTES = 16384;
 const PCM_BYTES_PER_SAMPLE = 2;
+const PCM_IDLE_MS = 500;
+const MAX_ENCODER_ERROR_CHARS = 200;
 const EMPTY_PCM_BUFFER = Buffer.alloc(0);
 const DEFAULT_ASSET_NAMES = Object.freeze(['opus-decoder.min.js', 'opus-worklet.js']);
 
@@ -283,6 +285,7 @@ function publishAssets(options = {}) {
 }
 
 publishAssets();
+
 /* ================================================================== */
 /*  Minimal Ogg demuxer                                               */
 /*                                                                    */
@@ -572,7 +575,12 @@ class OpusProvider {
         processRef.stdout.on('data', (chunk) => {
             if (this.Process === processRef) this.Demux.Push(chunk);
         });
-        processRef.stderr.on('data', (data) => logFfmpeg(`[FFmpeg opus stderr]: ${data}`));
+        let lastErrorLine = '';
+        processRef.stderr.on('data', (data) => {
+            const text = String(data);
+            lastErrorLine = (text.trim().split(/[\r\n]+/).pop() || lastErrorLine).slice(0, MAX_ENCODER_ERROR_CHARS);
+            logFfmpeg(`[FFmpeg opus stderr]: ${text}`);
+        });
         processRef.stdin.on('drain', () => {
             if (this.Process !== processRef) return;
             this.PcmBackpressured = false;
@@ -598,7 +606,7 @@ class OpusProvider {
         processRef.on('exit', (code, signal) => {
             this.HandleEncoderTermination(
                 processRef,
-                `exit code ${code}`,
+                `exit code ${code}${code && lastErrorLine ? `: ${lastErrorLine}` : ''}`,
                 () => logFfmpeg(`[FFmpeg opus exited] code=${code} signal=${signal}`)
             );
         });
@@ -738,6 +746,9 @@ class OpusProvider {
         this.PcmBurstMs = Math.max(buffer.length * 1000 / this.PcmBytesPerSecond,
             this.PcmBurstMs * Math.exp(-elapsed / 30000));
         this.PcmBudgetMs = Math.min(MAX_PCM_BUDGET_MS, Math.max(MIN_PCM_BUDGET_MS, this.PcmBurstMs * 2 + 250));
+        // Time without PCM is not an encoder stall: measure from the first input, and
+        // again from the resumed input once this encoder has proved it delivers audio.
+        if (this.LastPcmInputAt === null || (this.OpusHead && elapsed >= ENCODER_STALL_MS / 2)) this.LastEncodedAt = now;
         this.LastPcmInputAt = now;
         let source = buffer;
         if (this.PcmPartial.length) {
@@ -844,7 +855,7 @@ class OpusProvider {
     CheckHealth() {
         if (this.Disposed) return;
         const now = performance.now();
-        if (this.Process && this.LastPcmInputAt !== null && now - this.LastPcmInputAt < 500 &&
+        if (this.Process && this.LastPcmInputAt !== null && now - this.LastPcmInputAt < PCM_IDLE_MS &&
             now - this.LastEncodedAt >= ENCODER_STALL_MS) {
             this.HandleEncoderTermination(this.Process, 'encoder stalled',
                 () => logWarn(`${TAG} Encoder stopped producing packets while PCM input is active.`), true);
@@ -885,7 +896,7 @@ class OpusProvider {
     }
 
     PrimeClient(client) {
-        if (this.OpusHead) this.SendHead(client);
+        this.SendHead(client);
     }
 }
 
@@ -981,7 +992,6 @@ audioServer.waitUntilReady
     .catch((error) => {
         logError(`${TAG} Initialisation failed: ${error && error.message ? error.message : error}`);
     });
-
 
 if (process.env.NODE_ENV === 'test') {
     module.exports.__test = {
