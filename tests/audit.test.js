@@ -185,29 +185,37 @@ test('the shared resampler file adds a single name to the page',()=>{
 test('packets released together after a two second pause are all decoded',()=>{
     const w=webcodecs(),f=frontend(w.options);f.reader.PushData(head());const decoder=w.decoders[0];
     for(let i=0;i<10;i++){f.advance(20);f.reader.PushData(PACKET);decoder.deliver();}
+    let frames=0;const push=f.fallback.Player.PushBuffer;
+    f.fallback.Player.PushBuffer=buffer=>{frames+=buffer.length;return push(buffer);};
     f.advance(2000);for(let i=0;i<100;i++)f.reader.PushData(PACKET);
-    assert.equal(decoder.resets,0);assert.equal(decoder.queued.length,100);
+    assert.equal(decoder.resets,0);decoder.deliver();
+    assert.equal(frames,100*960,'the whole burst reaches the player');f.reader.Reset();
 });
 for(const [pause,period] of [[700,3000],[1000,1100],[1400,5000]])
-test(`repeated ${pause} ms pauses interrupt playback at most twice`,()=>{
-    const w=worklet(),c=frontend().reader.Controller;
-    let sent=0,nextUpdate=0,lastUnderruns=0,late=0;
-    for(let block=0;block<45000;block++){
+test(`repeated ${pause} ms pauses interrupt playback at most twice`,async()=>{
+    // The reader and its real worklet; messages wait while the page is paused.
+    const w=worklet(),port={postMessage:m=>w.send(m),close(){}},codec=webcodecs();
+    const f=frontend({...codec.options,AudioWorkletNode:class{constructor(){this.port=port;}connect(){}disconnect(){}}});
+    f.fallback.Audio.audioWorklet={addModule:async()=>{}};
+    const deliver=()=>{for(const data of w.messages.splice(0))port.onmessage({data});};
+    f.reader.PushData(head());
+    const packet=()=>{f.reader.PushData(PACKET);codec.decoders[0].deliver();};
+    packet();await settle();assert.equal(f.reader.Playback.status,'worklet');
+    let sent=1,nextTick=0,silent=0,gaps=0,lateSilence=0;
+    for(let block=0;block<22500;block++){
         const now=block*128/48;
-        if(now<5000||now%period>=pause){                // the page is running
-            if(w.processor.underruns>lastUnderruns){c.starve(now);lastUnderruns=w.processor.underruns;}
-            for(;sent*20<=now;sent++){
-                c.arrival(now,20);
-                if(!w.processor.playing){c.prime();w.send({type:'config',target:c.target,rate:c.rate});}
-                w.send({type:'pcm',planes:[new Float32Array(960).fill(.3)],sampleRate:48000});
-            }
-            if(now>=nextUpdate){c.update(now,w.processor.count/48000);w.send({type:'config',target:c.target,rate:c.rate});nextUpdate=now+1000;}
+        if(now<5000||now%period>=pause){
+            deliver();
+            for(;sent*20<=now;sent++)packet();
+            if(now>=nextTick){f.tick();nextTick=now+1000;}  // hidden pages run timers once a second
         }
-        w.render();
-        if(now>30000&&w.processor.underruns>2)late++;
+        const last=w.render()[0][127];
+        if(last<.19){if(silent++===0&&now>1000)gaps++;if(now>30000)lateSilence++;}else silent=0;
+        f.advance(128/48);
     }
-    assert.ok(w.processor.underruns<=2,`${w.processor.underruns} interruptions`);assert.equal(late,0);
-    assert.ok(c.target<=2);
+    assert.ok(gaps<=2,`${gaps} audible interruptions`);assert.equal(lateSilence,0,'then continuous audio');
+    assert.ok(f.reader.Underruns>=1&&f.reader.Underruns<=2);assert.ok(f.reader.Controller.target<=2);
+    f.reader.Reset();
 });
 test('only a repeated or hidden interruption allows a deep reserve, which then shrinks back',()=>{
     const make=()=>{const c=frontend().reader.Controller;c.jitterMs=1000;return c;};
