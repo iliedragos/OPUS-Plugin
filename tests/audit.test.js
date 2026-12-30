@@ -5,7 +5,7 @@ const {frontend,worklet}=require('./helpers'),{serverModule}=require('./server-h
 const settle=()=>new Promise(resolve=>setImmediate(resolve));
 function head(){const h=new Uint8Array(19);h.set(Buffer.from('OpusHead'));h[8]=1;h[9]=2;h[10]=56;h[11]=1;return h;}
 const PACKET=Uint8Array.of(0xfc,0,0); // 20 ms CELT frame
-function webcodecs(){
+function webcodecs(signal=()=>.2){
     const decoders=[];
     return {decoders,options:{AudioDecoder:class{
         constructor(options){this.options=options;this.state='unconfigured';this.decodeQueueSize=0;this.queued=[];this.resets=0;decoders.push(this);}
@@ -13,7 +13,7 @@ function webcodecs(){
         decode(chunk){this.queued.push(chunk);}
         reset(){this.queued=[];this.resets++;}
         close(){this.state='closed';}
-        deliver(){for(const {timestamp} of this.queued.splice(0))this.options.output({timestamp,numberOfFrames:960,numberOfChannels:2,sampleRate:48000,copyTo(p){p.fill(.2);},close(){}});}
+        deliver(){for(const {timestamp} of this.queued.splice(0))this.options.output({timestamp,numberOfFrames:960,numberOfChannels:2,sampleRate:48000,copyTo(p){p.fill(signal(timestamp));},close(){}});}
     },EncodedAudioChunk:class{constructor(options){Object.assign(this,options);}}}};
 }
 function encoder(){const p=new EventEmitter();p.stdout=new EventEmitter();p.stderr=new EventEmitter();p.stdin=new EventEmitter();p.stdin.writable=true;p.stdin.write=()=>true;p.kill=()=>{p.killed=true;};return p;}
@@ -234,15 +234,19 @@ test('hidden page state reaches the buffer controller',()=>{
 });
 test('the deep reserve is given up once someone uses the page and delivery is steady',()=>{
     const deep=()=>{const c=frontend().reader.Controller;c.jitterMs=1000;c.starve(1000,true);c.prime();assert.equal(c.target,1.25);return c;};
-    const run=(c,from,to)=>{for(let now=from;now<=to;now+=250){c.update(now,c.target);if(c.relax(now))return now;}return null;};
+    const run=(c,from,to)=>{for(let now=from;now<=to;now+=250){c.arrival(now,250);c.update(now,c.target);if(c.relax(now))return now;}return null;};
     let c=deep();assert.equal(run(c,1000,19000),null,'nobody is using the page');assert.equal(c.target,1.25);
     c=deep();c.attention=true;const at=run(c,1000,30000);
     assert.equal(at,11000);assert.ok(c.target<=.5);assert.equal(c.deep,false);
+    c=deep();c.attention=true;run(c,1000,3000);
+    assert.equal(c.relax(60000),false,'a timer that runs before the delayed packets proves nothing');
+    assert.equal(run(c,60000,69000),null,'steady delivery is counted from after the pause');assert.equal(run(c,69250,72000),70000);
     c=deep();c.attention=true;c.starve(9000);assert.equal(run(c,9000,28000),null,'an interruption after the last use keeps the reserve');
 });
 for(const kind of ['worklet','scheduler'])
 test(`returning to the page restores low latency (${kind})`,async()=>{
-    const w=worklet(),port={postMessage:m=>w.send(m),close(){}},codec=webcodecs();
+    // Each packet carries its own level, so the output tells which one is playing.
+    const w=worklet(),port={postMessage:m=>w.send(m),close(){}},codec=webcodecs(timestamp=>.1+timestamp/20000%500/1000);
     const f=frontend({...codec.options,...(kind==='worklet'?{AudioWorkletNode:class{constructor(){this.port=port;}connect(){}disconnect(){}}}:{})});
     if(kind==='worklet')f.fallback.Audio.audioWorklet={addModule:async()=>{}};
     f.reader.PushData(head());f.context.document.hidden=true;
@@ -259,9 +263,15 @@ test(`returning to the page restores low latency (${kind})`,async()=>{
             for(;sent*20<=now;sent++)packet();
             if(now>=nextTick){f.tick();nextTick=now+250;}
         }
-        const last=w.render()[0][127];if(kind==='worklet'&&now>30000&&last<.19)late++;
+        const last=w.render()[0][127];if(kind==='worklet'&&now>30000&&last<.09)late++;
         f.advance(128/48);
-        if(now>45000)assert.ok(f.reader.Playback.lead()<.6,`${f.reader.Playback.lead()} s at ${now} ms`);
+        if(now>45000){
+            const lead=f.reader.Playback.lead();assert.ok(lead>.1&&lead<.6,`${lead} s at ${now} ms`);
+            if(kind==='worklet'){
+                const playing=Math.round((last-.1)*1000),behind=(sent-1-playing%500+500)%500*20;
+                assert.ok(behind>100&&behind<620,`${behind} ms behind live at ${now} ms`);
+            }
+        }
     }
     assert.ok(deepLead>.9,`reserve of ${deepLead} s while hidden`);assert.equal(late,0,'no silence');
     f.reader.Reset();assert.equal(f.listeners.has('visibilitychange'),false);assert.equal(f.listeners.has('pointermove'),false);

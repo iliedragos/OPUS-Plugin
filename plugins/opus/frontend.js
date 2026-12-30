@@ -893,10 +893,13 @@
             this.lastUnderrun = null;
             this.deep = false;
             this.attention = false;
+            this.deliveryFrom = 0;
             this.underruns = 0;
         }
         arrival(now, durationMs) {
             if (!Number.isFinite(now) || !Number.isFinite(durationMs) || durationMs <= 0) return;
+            // Delivery starts over after a start, a reset or a gap too long to measure.
+            if (this.lastArrival === null || now - this.lastArrival >= 2000) this.deliveryFrom = now;
             if (this.lastArrival !== null) {
                 const gap = Math.max(0, now - this.lastArrival);
                 if (gap >= 2000) this.resetClockEvidence();
@@ -1057,7 +1060,10 @@
         // Someone using the page needs low latency, for instance while tuning. Give up
         // the deep reserve as soon as delivery has been steady for a while.
         relax(now) {
-            if (!this.deep || !this.attention || now - this.lastRisk < STEADY_DELIVERY_MS) return false;
+            if (!this.deep || !this.attention) return false;
+            // After a pause the timer may run before the waiting packets do.
+            const delivering = this.lastArrival !== null && now - this.lastArrival < 1000;
+            if (!delivering || now - Math.max(this.lastRisk, this.deliveryFrom) < STEADY_DELIVERY_MS) return false;
             this.deep = false;
             this.attention = false;
             this.target = this.desired();
