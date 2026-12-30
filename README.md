@@ -2,13 +2,14 @@
 
 Opus audio streaming for [FM-DX Webserver](https://github.com/NoobishSVK/fm-dx-webserver).
 
-Original developer: **mudkip**. Version: **1.6.8**.
+Original developer: **mudkip**. Version: **1.6.9**.
 
 Version 1.6.8 keeps playing when the system repeatedly pauses the page, for example
-with the display in standby, where 1.6.6 and 1.6.7 kept cutting out.
-Download the runtime-only [OPUS-Plugin-1.6.8.zip](packages/OPUS-Plugin-1.6.8.zip)
-and follow the installation steps below. See the [1.6.8 report](docs/AUDIT_1.6.8.md),
-the [1.6.7 report](docs/AUDIT_1.6.7.md) and the [full audit of 1.6.6](docs/AUDIT_1.6.6.md).
+with the display in standby, where 1.6.6 and 1.6.7 kept cutting out. Version 1.6.9
+returns to low latency about ten seconds after you come back to the page.
+Download the runtime-only [OPUS-Plugin-1.6.9.zip](packages/OPUS-Plugin-1.6.9.zip)
+and follow the installation steps below. See the [1.6.9 report](docs/AUDIT_1.6.9.md),
+the [1.6.8 report](docs/AUDIT_1.6.8.md), the [1.6.7 report](docs/AUDIT_1.6.7.md) and the [full audit of 1.6.6](docs/AUDIT_1.6.6.md).
 
 ## How it works
 
@@ -28,7 +29,8 @@ The controller tracks packet timing and buffer occupancy, adjusts the buffer
 within bounded limits, and corrects sustained clock drift. Short bursts of
 network jitter are filtered out before changing playback speed. The buffer normally
 stays within 0.6 seconds; repeated interruptions, or one in a hidden page, let it grow
-up to 2 seconds, and it shrinks back once delivery is steady. Changing the
+up to 2 seconds. Showing or using the page again drops that extra delay after ten
+seconds of steady delivery; otherwise it shrinks back slowly. Changing the
 station keeps the audio pipeline running rather than clearing the buffer.
 
 Server watchdogs detect stalled encoders and persistent client backlogs.
