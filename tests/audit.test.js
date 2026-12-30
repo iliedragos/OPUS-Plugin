@@ -180,3 +180,47 @@ test('the shared resampler file adds a single name to the page',()=>{
     assert.deepEqual(Object.keys(context).filter(key=>/opus/i.test(key)),['FmDxOpusStreamResampler']);
     assert.equal(vm.runInContext('TAPS',context),1);
 });
+
+// Pages the system keeps pausing, such as with the display in standby.
+test('packets released together after a two second pause are all decoded',()=>{
+    const w=webcodecs(),f=frontend(w.options);f.reader.PushData(head());const decoder=w.decoders[0];
+    for(let i=0;i<10;i++){f.advance(20);f.reader.PushData(PACKET);decoder.deliver();}
+    f.advance(2000);for(let i=0;i<100;i++)f.reader.PushData(PACKET);
+    assert.equal(decoder.resets,0);assert.equal(decoder.queued.length,100);
+});
+for(const [pause,period] of [[700,3000],[1000,1100],[1400,5000]])
+test(`repeated ${pause} ms pauses interrupt playback at most twice`,()=>{
+    const w=worklet(),c=frontend().reader.Controller;
+    let sent=0,nextUpdate=0,lastUnderruns=0,late=0;
+    for(let block=0;block<45000;block++){
+        const now=block*128/48;
+        if(now<5000||now%period>=pause){                // the page is running
+            if(w.processor.underruns>lastUnderruns){c.starve(now);lastUnderruns=w.processor.underruns;}
+            for(;sent*20<=now;sent++){
+                c.arrival(now,20);
+                if(!w.processor.playing){c.prime();w.send({type:'config',target:c.target,rate:c.rate});}
+                w.send({type:'pcm',planes:[new Float32Array(960).fill(.3)],sampleRate:48000});
+            }
+            if(now>=nextUpdate){c.update(now,w.processor.count/48000);w.send({type:'config',target:c.target,rate:c.rate});nextUpdate=now+1000;}
+        }
+        w.render();
+        if(now>30000&&w.processor.underruns>2)late++;
+    }
+    assert.ok(w.processor.underruns<=2,`${w.processor.underruns} interruptions`);assert.equal(late,0);
+    assert.ok(c.target<=2);
+});
+test('only a repeated or hidden interruption allows a deep reserve, which then shrinks back',()=>{
+    const make=()=>{const c=frontend().reader.Controller;c.jitterMs=1000;return c;};
+    let c=make();c.starve(1000);c.prime();assert.ok(c.target<=.6,'a single interruption keeps latency low');
+    c.starve(200000);c.prime();assert.ok(c.target<=.6,'interruptions far apart are unrelated');
+    c.starve(210000);c.prime();assert.equal(c.target,1.25);
+    let now=210000;while(now<900000){now+=250;c.update(now,c.target);}
+    assert.ok(c.target<.4);assert.equal(c.deep,false);
+    c=make();c.starve(1000,true);c.prime();assert.equal(c.target,1.25,'nobody waits for a hidden page');
+});
+test('hidden page state reaches the buffer controller',()=>{
+    const f=frontend();f.context.document.hidden=true;
+    f.reader.OnPcm([new Float32Array(960)],48000,960);f.advance(3000);
+    f.reader.OnPcm([new Float32Array(960)],48000,960);
+    assert.equal(f.reader.Underruns,1);assert.equal(f.reader.Controller.deep,true);f.reader.Reset();
+});

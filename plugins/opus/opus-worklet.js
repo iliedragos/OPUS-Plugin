@@ -9,6 +9,7 @@
     const TAPS = HALF_TAPS * 2;
     const PHASES = 256;
     const WINDOW_SHAPE = 9;
+    const MAX_TARGET = 2; // Matches DEEP_BUFFER_MAX in frontend.js.
     function createResamplerTable(cutoff) {
         const bessel = (x) => {
             let sum = 1, term = 1;
@@ -96,7 +97,7 @@
         class FmDxOpusProcessor extends AudioWorkletProcessor {
             constructor() {
                 super();
-                this.capacity = 48000; // 1000ms at the Opus output rate, allocated once.
+                this.capacity = 48000 * 2.5; // At the Opus output rate, allocated once.
                 this.left = new Float32Array(this.capacity);
                 this.right = new Float32Array(this.capacity);
                 this.read = 0;
@@ -141,10 +142,10 @@
                 }
                 if (data.type === 'config') {
                     if (this.startAt === null && Number.isFinite(data.startDelay)) {
-                        this.startDelay = Math.max(0, Math.min(.60, data.startDelay));
+                        this.startDelay = Math.max(0, Math.min(MAX_TARGET, data.startDelay));
                         this.handover = data.handover === true;
                     }
-                    if (Number.isFinite(data.target)) this.target = Math.max(.25, Math.min(.60, data.target));
+                    if (Number.isFinite(data.target)) this.target = Math.max(.25, Math.min(MAX_TARGET, data.target));
                     if (Number.isFinite(data.rate)) this.rate = Math.max(.97, Math.min(1.03, data.rate));
                     return;
                 }
