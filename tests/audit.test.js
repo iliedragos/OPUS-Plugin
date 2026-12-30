@@ -232,3 +232,37 @@ test('hidden page state reaches the buffer controller',()=>{
     f.reader.OnPcm([new Float32Array(960)],48000,960);
     assert.equal(f.reader.Underruns,1);assert.equal(f.reader.Controller.deep,true);f.reader.Reset();
 });
+test('the deep reserve is given up once someone uses the page and delivery is steady',()=>{
+    const deep=()=>{const c=frontend().reader.Controller;c.jitterMs=1000;c.starve(1000,true);c.prime();assert.equal(c.target,1.25);return c;};
+    const run=(c,from,to)=>{for(let now=from;now<=to;now+=250){c.update(now,c.target);if(c.relax(now))return now;}return null;};
+    let c=deep();assert.equal(run(c,1000,19000),null,'nobody is using the page');assert.equal(c.target,1.25);
+    c=deep();c.attention=true;const at=run(c,1000,30000);
+    assert.equal(at,11000);assert.ok(c.target<=.5);assert.equal(c.deep,false);
+    c=deep();c.attention=true;c.starve(9000);assert.equal(run(c,9000,28000),null,'an interruption after the last use keeps the reserve');
+});
+for(const kind of ['worklet','scheduler'])
+test(`returning to the page restores low latency (${kind})`,async()=>{
+    const w=worklet(),port={postMessage:m=>w.send(m),close(){}},codec=webcodecs();
+    const f=frontend({...codec.options,...(kind==='worklet'?{AudioWorkletNode:class{constructor(){this.port=port;}connect(){}disconnect(){}}}:{})});
+    if(kind==='worklet')f.fallback.Audio.audioWorklet={addModule:async()=>{}};
+    f.reader.PushData(head());f.context.document.hidden=true;
+    const packet=()=>{f.reader.PushData(PACKET);codec.decoders[0].deliver();};
+    packet();await settle();assert.equal(f.reader.Playback.status,kind);
+    let sent=1,nextTick=0,deepLead=0,late=0;
+    for(let block=0;block<22500;block++){
+        const now=block*128/48;
+        if(now>=30000&&f.context.document.hidden){
+            deepLead=f.reader.Playback.lead();f.context.document.hidden=false;f.listeners.get('visibilitychange')();
+        }
+        if(now<5000||now>=30000||now%3000>=1000){
+            if(kind==='worklet')for(const data of w.messages.splice(0))port.onmessage({data});
+            for(;sent*20<=now;sent++)packet();
+            if(now>=nextTick){f.tick();nextTick=now+250;}
+        }
+        const last=w.render()[0][127];if(kind==='worklet'&&now>30000&&last<.19)late++;
+        f.advance(128/48);
+        if(now>45000)assert.ok(f.reader.Playback.lead()<.6,`${f.reader.Playback.lead()} s at ${now} ms`);
+    }
+    assert.ok(deepLead>.9,`reserve of ${deepLead} s while hidden`);assert.equal(late,0,'no silence');
+    f.reader.Reset();assert.equal(f.listeners.has('visibilitychange'),false);assert.equal(f.listeners.has('pointermove'),false);
+});

@@ -10,6 +10,7 @@
     const PHASES = 256;
     const WINDOW_SHAPE = 9;
     const MAX_TARGET = 2; // Matches DEEP_BUFFER_MAX in frontend.js.
+    const clampTarget = (value) => Math.max(.25, Math.min(MAX_TARGET, value));
     function createResamplerTable(cutoff) {
         const bessel = (x) => {
             let sum = 1, term = 1;
@@ -140,12 +141,16 @@
                     this.fade = this.fadeFrames;
                     return;
                 }
+                if (data.type === 'trim') {
+                    if (Number.isFinite(data.target)) this.keepNewest(Math.round(clampTarget(data.target) * this.inputRate));
+                    return;
+                }
                 if (data.type === 'config') {
                     if (this.startAt === null && Number.isFinite(data.startDelay)) {
                         this.startDelay = Math.max(0, Math.min(MAX_TARGET, data.startDelay));
                         this.handover = data.handover === true;
                     }
-                    if (Number.isFinite(data.target)) this.target = Math.max(.25, Math.min(MAX_TARGET, data.target));
+                    if (Number.isFinite(data.target)) this.target = clampTarget(data.target);
                     if (Number.isFinite(data.rate)) this.rate = Math.max(.97, Math.min(1.03, data.rate));
                     return;
                 }
@@ -157,14 +162,8 @@
                 if (this.startAt === null) this.startAt = currentTime + (this.startDelay === null ? this.target : this.startDelay);
                 const hardLimit = Math.round(Math.max(.80, this.target + .35) * this.inputRate);
                 if (this.count + l.length > hardLimit) {
-                    // Emergency only: keep the newest audio, blend the boundary for 5ms.
-                    const retain = Math.max(0, Math.round(this.target * this.inputRate) - l.length);
-                    const skip = Math.max(0, this.count - retain);
-                    this.read = (this.read + skip) % this.capacity;
-                    this.count -= skip;
-                    this.fraction = 0;
-                    this.fade = this.fadeFrames;
-                    this.resyncs++;
+                    // Emergency only.
+                    this.keepNewest(Math.round(this.target * this.inputRate) - l.length);
                 }
                 let write = (this.read + this.count) % this.capacity;
                 const first = Math.min(l.length, this.capacity - write);
@@ -176,6 +175,16 @@
                 }
                 this.count += l.length;
                 this.receivedFrames += l.length;
+            }
+            // Skip to the newest `frames` of audio, blending the boundary for 5ms.
+            keepNewest(frames) {
+                const skip = this.count - Math.max(0, frames);
+                if (skip <= 0) return;
+                this.read = (this.read + skip) % this.capacity;
+                this.count -= skip;
+                this.fraction = 0;
+                this.fade = this.fadeFrames;
+                this.resyncs++;
             }
             report() {
                 this.port.postMessage({type:'status',buffer:this.count / this.inputRate,

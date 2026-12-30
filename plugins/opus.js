@@ -3,7 +3,7 @@
 // fm-dx-webserver plugin descriptor consumed by the administration/plugin loader.
 const pluginConfig = Object.freeze({
     name: 'Opus Audio Streaming',
-    version: '1.6.8',
+    version: '1.6.9',
     author: 'mudkip',
     frontEndPath: 'opus/frontend.js'
 });

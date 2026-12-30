@@ -15,7 +15,7 @@
 (function () {
     'use strict';
 
-    const PLUGIN_VERSION = '1.6.8';
+    const PLUGIN_VERSION = '1.6.9';
     const PATCH_STATE_KEY = '__fmDxOpusFrontendPatch';
     const OPUS_MIME = 'audio/opus-packets';
     const OPUS_INITIAL_BUFFER = 1 / 3;
@@ -23,6 +23,8 @@
     // Reserve for pages the system keeps pausing, such as with the display in standby.
     const DEEP_BUFFER_MAX = 2;
     const REPEATED_UNDERRUN_MS = 120000;
+    const STEADY_DELIVERY_MS = 10000;
+    const ATTENTION_EVENTS = ['pointerdown', 'pointermove', 'keydown', 'wheel'];
     // Audio released together after a pause: decode and queue all of it up to here.
     const MAX_BURST_SECONDS = 2.5;
     const OPUS_BACKEND = 'auto'; // 'auto' | 'webcodecs' | 'wasm'
@@ -890,6 +892,7 @@
             this.lastReduction = 0;
             this.lastUnderrun = null;
             this.deep = false;
+            this.attention = false;
             this.underruns = 0;
         }
         arrival(now, durationMs) {
@@ -1039,6 +1042,7 @@
             // proves the normal reserve too short: let the measured delay set it.
             if (hidden || (this.lastUnderrun !== null && now - this.lastUnderrun < REPEATED_UNDERRUN_MS)) this.deep = true;
             this.lastUnderrun = now;
+            this.attention = false;
             this.target = Math.max(this.target, Math.min(NORMAL_BUFFER_MAX, this.target + .04));
             this.lastRisk = now;
             this.lastReduction = now;
@@ -1049,6 +1053,16 @@
         // A deep reserve can only be built before playback resumes.
         prime() {
             if (this.deep) this.target = Math.max(this.target, this.desired());
+        }
+        // Someone using the page needs low latency, for instance while tuning. Give up
+        // the deep reserve as soon as delivery has been steady for a while.
+        relax(now) {
+            if (!this.deep || !this.attention || now - this.lastRisk < STEADY_DELIVERY_MS) return false;
+            this.deep = false;
+            this.attention = false;
+            this.target = this.desired();
+            this.lastReduction = now;
+            return true;
         }
         update(now, lead) {
             if (now - this.lastUpdate < 250) return;
@@ -1112,6 +1126,9 @@
                 this.controller.resetTiming();
             };
             this.audio.addEventListener('statechange', this.stateHandler);
+            this.attentionHandler = () => { this.controller.attention = !document.hidden; };
+            document.addEventListener('visibilitychange', this.attentionHandler);
+            for (const type of ATTENTION_EVENTS) document.addEventListener(type, this.attentionHandler, { capture: true, passive: true });
             this.timer = setInterval(() => this.tick(), 250);
             this.initWorklet();
         }
@@ -1329,11 +1346,17 @@
             this.reader.Reprimes++;
             this.reader.LastReprimeReason = reason;
         }
+        dropReserve(lead) {
+            if (this.node) this.node.port.postMessage({type:'trim',target:this.controller.target});
+            else if (lead > this.controller.target) this.reset('low-latency');
+        }
         tick() {
             if (this.dead) return;
             this.cleanSources();
             const lead = this.lead();
-            this.controller.update(performance.now(), lead);
+            const now = performance.now();
+            this.controller.update(now, lead);
+            if (this.controller.relax(now)) this.dropReserve(lead);
             this.player.StartOffset = this.controller.target;
             this.configureWorklet();
             if (this.node) this.player.NextScheduleTime = this.audio.currentTime + lead;
@@ -1354,6 +1377,8 @@
             this.dead = true;
             clearInterval(this.timer);
             this.audio.removeEventListener('statechange', this.stateHandler);
+            document.removeEventListener('visibilitychange', this.attentionHandler);
+            for (const type of ATTENTION_EVENTS) document.removeEventListener(type, this.attentionHandler, { capture: true });
             if (this.player.PushBuffer === this.pushHook) this.player.PushBuffer = this.originalPush;
             if (this.player.Reset === this.resetHook) this.player.Reset = this.originalReset;
             this.player.NextScheduleTime = 0;
