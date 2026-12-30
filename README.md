@@ -2,13 +2,13 @@
 
 Opus audio streaming for [FM-DX Webserver](https://github.com/NoobishSVK/fm-dx-webserver).
 
-Original developer: **mudkip**. Version: **1.6.7**.
+Original developer: **mudkip**. Version: **1.6.8**.
 
-Version 1.6.7 lets the meters of other plugins fall to zero after Stop, which 1.6.6
-left frozen, and plays treble flat up to 20 kHz on every page, HTTP included.
-Download the runtime-only [OPUS-Plugin-1.6.7.zip](packages/OPUS-Plugin-1.6.7.zip)
-and follow the installation steps below. See the [1.6.7 report](docs/AUDIT_1.6.7.md)
-and the [full audit of 1.6.6](docs/AUDIT_1.6.6.md).
+Version 1.6.8 keeps playing when the system repeatedly pauses the page, for example
+with the display in standby, where 1.6.6 and 1.6.7 kept cutting out.
+Download the runtime-only [OPUS-Plugin-1.6.8.zip](packages/OPUS-Plugin-1.6.8.zip)
+and follow the installation steps below. See the [1.6.8 report](docs/AUDIT_1.6.8.md),
+the [1.6.7 report](docs/AUDIT_1.6.7.md) and the [full audit of 1.6.6](docs/AUDIT_1.6.6.md).
 
 ## How it works
 
@@ -26,7 +26,9 @@ the same resampler.
 
 The controller tracks packet timing and buffer occupancy, adjusts the buffer
 within bounded limits, and corrects sustained clock drift. Short bursts of
-network jitter are filtered out before changing playback speed. Changing the
+network jitter are filtered out before changing playback speed. The buffer normally
+stays within 0.6 seconds; repeated interruptions, or one in a hidden page, let it grow
+up to 2 seconds, and it shrinks back once delivery is steady. Changing the
 station keeps the audio pipeline running rather than clearing the buffer.
 
 Server watchdogs detect stalled encoders and persistent client backlogs.

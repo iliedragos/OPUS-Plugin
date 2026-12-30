@@ -180,3 +180,55 @@ test('the shared resampler file adds a single name to the page',()=>{
     assert.deepEqual(Object.keys(context).filter(key=>/opus/i.test(key)),['FmDxOpusStreamResampler']);
     assert.equal(vm.runInContext('TAPS',context),1);
 });
+
+// Pages the system keeps pausing, such as with the display in standby.
+test('packets released together after a two second pause are all decoded',()=>{
+    const w=webcodecs(),f=frontend(w.options);f.reader.PushData(head());const decoder=w.decoders[0];
+    for(let i=0;i<10;i++){f.advance(20);f.reader.PushData(PACKET);decoder.deliver();}
+    let frames=0;const push=f.fallback.Player.PushBuffer;
+    f.fallback.Player.PushBuffer=buffer=>{frames+=buffer.length;return push(buffer);};
+    f.advance(2000);for(let i=0;i<100;i++)f.reader.PushData(PACKET);
+    assert.equal(decoder.resets,0);decoder.deliver();
+    assert.equal(frames,100*960,'the whole burst reaches the player');f.reader.Reset();
+});
+for(const [pause,period] of [[700,3000],[1000,1100],[1400,5000]])
+test(`repeated ${pause} ms pauses interrupt playback at most twice`,async()=>{
+    // The reader and its real worklet; messages wait while the page is paused.
+    const w=worklet(),port={postMessage:m=>w.send(m),close(){}},codec=webcodecs();
+    const f=frontend({...codec.options,AudioWorkletNode:class{constructor(){this.port=port;}connect(){}disconnect(){}}});
+    f.fallback.Audio.audioWorklet={addModule:async()=>{}};
+    const deliver=()=>{for(const data of w.messages.splice(0))port.onmessage({data});};
+    f.reader.PushData(head());
+    const packet=()=>{f.reader.PushData(PACKET);codec.decoders[0].deliver();};
+    packet();await settle();assert.equal(f.reader.Playback.status,'worklet');
+    let sent=1,nextTick=0,silent=0,gaps=0,lateSilence=0;
+    for(let block=0;block<22500;block++){
+        const now=block*128/48;
+        if(now<5000||now%period>=pause){
+            deliver();
+            for(;sent*20<=now;sent++)packet();
+            if(now>=nextTick){f.tick();nextTick=now+1000;}  // hidden pages run timers once a second
+        }
+        const last=w.render()[0][127];
+        if(last<.19){if(silent++===0&&now>1000)gaps++;if(now>30000)lateSilence++;}else silent=0;
+        f.advance(128/48);
+    }
+    assert.ok(gaps<=2,`${gaps} audible interruptions`);assert.equal(lateSilence,0,'then continuous audio');
+    assert.ok(f.reader.Underruns>=1&&f.reader.Underruns<=2);assert.ok(f.reader.Controller.target<=2);
+    f.reader.Reset();
+});
+test('only a repeated or hidden interruption allows a deep reserve, which then shrinks back',()=>{
+    const make=()=>{const c=frontend().reader.Controller;c.jitterMs=1000;return c;};
+    let c=make();c.starve(1000);c.prime();assert.ok(c.target<=.6,'a single interruption keeps latency low');
+    c.starve(200000);c.prime();assert.ok(c.target<=.6,'interruptions far apart are unrelated');
+    c.starve(210000);c.prime();assert.equal(c.target,1.25);
+    let now=210000;while(now<900000){now+=250;c.update(now,c.target);}
+    assert.ok(c.target<.4);assert.equal(c.deep,false);
+    c=make();c.starve(1000,true);c.prime();assert.equal(c.target,1.25,'nobody waits for a hidden page');
+});
+test('hidden page state reaches the buffer controller',()=>{
+    const f=frontend();f.context.document.hidden=true;
+    f.reader.OnPcm([new Float32Array(960)],48000,960);f.advance(3000);
+    f.reader.OnPcm([new Float32Array(960)],48000,960);
+    assert.equal(f.reader.Underruns,1);assert.equal(f.reader.Controller.deep,true);f.reader.Reset();
+});

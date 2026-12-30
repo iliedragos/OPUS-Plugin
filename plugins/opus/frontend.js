@@ -15,17 +15,22 @@
 (function () {
     'use strict';
 
-    const PLUGIN_VERSION = '1.6.7';
+    const PLUGIN_VERSION = '1.6.8';
     const PATCH_STATE_KEY = '__fmDxOpusFrontendPatch';
     const OPUS_MIME = 'audio/opus-packets';
     const OPUS_INITIAL_BUFFER = 1 / 3;
+    const NORMAL_BUFFER_MAX = .60;
+    // Reserve for pages the system keeps pausing, such as with the display in standby.
+    const DEEP_BUFFER_MAX = 2;
+    const REPEATED_UNDERRUN_MS = 120000;
+    // Audio released together after a pause: decode and queue all of it up to here.
+    const MAX_BURST_SECONDS = 2.5;
     const OPUS_BACKEND = 'auto'; // 'auto' | 'webcodecs' | 'wasm'
     const WASM_URL = 'js/plugins/opus/opus-decoder.min.js';
     const WASM_QUEUE_MAX = 150;
     const WASM_QUEUE_MAX_BYTES = 512 * 1024;
     const WASM_QUEUE_MAX_DURATION_US = 200 * 1000;
-    const WEBCODECS_QUEUE_MAX = 150;
-    const WEBCODECS_MAX_DURATION_US = 600000;
+    const WEBCODECS_QUEUE_MAX = 1000;
     const DECODER_STALL_MS = 500;
     const DECODER_STALL_CONFIRM_MS = 250;
     const DECODER_STALL_MIN_PENDING_US = 200000;
@@ -520,7 +525,7 @@
         // A stalled native decoder must not accumulate an unbounded packet queue.
         const now = performance.now();
         const overflow = this.Decoder.decodeQueueSize >= WEBCODECS_QUEUE_MAX ||
-            this.PendingDurationUs + duration > WEBCODECS_MAX_DURATION_US;
+            this.PendingDurationUs + duration > MAX_BURST_SECONDS * 1e6;
         if (this.confirmStall(now, overflow || this.PendingDurationUs > DECODER_STALL_MIN_PENDING_US)) return;
         if (overflow) {
             // Packets released together after a busy main thread: skip to live audio.
@@ -883,6 +888,8 @@
             this.lastUpdate = 0;
             this.lastRisk = 0;
             this.lastReduction = 0;
+            this.lastUnderrun = null;
+            this.deep = false;
             this.underruns = 0;
         }
         arrival(now, durationMs) {
@@ -1026,21 +1033,34 @@
                 median:slopes[Math.floor(slopes.length / 2)],
                 upper:slopes[Math.floor(slopes.length * 3 / 4)]};
         }
-        starve(now) {
+        starve(now, hidden = false) {
             this.underruns++;
-            this.target = Math.min(.60, this.target + .04);
+            // Nobody waits for a hidden page to react, and an underrun that repeats
+            // proves the normal reserve too short: let the measured delay set it.
+            if (hidden || (this.lastUnderrun !== null && now - this.lastUnderrun < REPEATED_UNDERRUN_MS)) this.deep = true;
+            this.lastUnderrun = now;
+            this.target = Math.max(this.target, Math.min(NORMAL_BUFFER_MAX, this.target + .04));
             this.lastRisk = now;
             this.lastReduction = now;
+        }
+        desired() {
+            return clamp(.25 + this.jitterMs / 1000, .25, this.deep ? DEEP_BUFFER_MAX : .50);
+        }
+        // A deep reserve can only be built before playback resumes.
+        prime() {
+            if (this.deep) this.target = Math.max(this.target, this.desired());
         }
         update(now, lead) {
             if (now - this.lastUpdate < 250) return;
             const dt = Math.min(2, Math.max(0, (now - this.lastUpdate) / 1000));
             this.lastUpdate = now;
             this.jitterMs *= Math.exp(-dt / 10);
-            const desired = clamp(.25 + this.jitterMs / 1000, .25, .50);
+            const desired = this.desired();
             if (desired > this.target) this.target = desired;
             else if (now - this.lastRisk >= 20000 && now - this.lastReduction >= 5000) {
-                this.target = Math.max(desired, this.target - .01);
+                // Playback speeds up by at most .5%, or 25ms in these five seconds.
+                this.target = Math.max(desired, this.target - (this.target > NORMAL_BUFFER_MAX ? .02 : .01));
+                if (this.target <= NORMAL_BUFFER_MAX) this.deep = false;
                 this.lastReduction = now;
             }
             if (!Number.isFinite(lead)) return;
@@ -1154,13 +1174,13 @@
         }
         onStatus(data) {
             if (this.dead || !data || data.type !== 'status' || !Number.isFinite(data.buffer) ||
-                data.buffer < 0 || data.buffer > 1 || !Number.isFinite(data.time)) return;
+                data.buffer < 0 || data.buffer > MAX_BURST_SECONDS || !Number.isFinite(data.time)) return;
             if (Number.isSafeInteger(data.receivedFrames) && data.receivedFrames >= this.ackFrames && data.receivedFrames <= this.sentFrames) this.ackFrames = data.receivedFrames;
             this.workletBuffer = data.buffer;
             this.workletTime = data.time;
             this.workletPlaying = data.playing === true;
             if (Number.isInteger(data.underruns) && data.underruns > this.reportedUnderruns) {
-                this.controller.starve(performance.now());
+                this.controller.starve(performance.now(), document.hidden);
                 this.reader.Underruns += data.underruns - this.reportedUnderruns;
                 this.reader.Reprimes++;
                 this.reader.LastReprimeReason = 'underrun';
@@ -1170,6 +1190,11 @@
                 this.reader.Resyncs += data.resyncs - this.reportedResyncs;
                 this.reportedResyncs = data.resyncs;
             }
+        }
+        prime() {
+            const target = this.controller.target;
+            this.controller.prime();
+            if (this.controller.target !== target) this.configureWorklet();
         }
         lead() {
             if (!this.node) return Math.max(0, this.player.NextScheduleTime - this.audio.currentTime);
@@ -1195,17 +1220,18 @@
             const now = this.audio.currentTime;
             if (this.node) {
                 // A render thread that stops acknowledging data cannot retain unlimited messages.
-                if ((this.sentFrames - this.ackFrames + buffer.length) / 48000 > 1) {
+                if ((this.sentFrames - this.ackFrames + buffer.length) / 48000 > MAX_BURST_SECONDS) {
                     this.reader.CatchUpDrops++;
                     return;
                 }
+                if (!this.workletPlaying) this.prime();
                 this.sendBuffer(buffer);
                 return;
             }
             this.cleanSources();
             const lead = this.lead();
             if (this.player.NextScheduleTime > 0 && lead <= 0) {
-                this.controller.starve(performance.now());
+                this.controller.starve(performance.now(), document.hidden);
                 this.reader.Underruns++;
                 this.reset('underrun');
             } else if (lead + buffer.duration > Math.max(.80, this.controller.target + .35)) {
@@ -1213,6 +1239,7 @@
                 this.reset('excess-buffer');
             }
             if (this.player.NextScheduleTime <= now) {
+                this.prime();
                 this.player.NextScheduleTime = now + this.controller.target;
             }
             const rate = this.controller.rate;
